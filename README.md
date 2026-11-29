@@ -1,0 +1,141 @@
+# Make Debian look like Ubuntu
+
+Debian sid(unstable)의 GNOME 데스크톱을 Ubuntu처럼 꾸미는 스크립트입니다.
+**snap은 전혀 사용하지 않으며**, 앞으로도 설치되지 않도록 APT에서 차단합니다.
+
+설정 값은 Ubuntu 26.04가 실제로 쓰는 기본값을 그대로 옮겼습니다.
+
+- `ubuntu-settings` 26.04.6 (`debian/ubuntu-settings.gsettings-override`)
+- `gnome-shell-extension-ubuntu-dock` 102ubuntu1 (`schemas/10_ubuntu-dock.gschema.override`)
+
+필요한 패키지는 모두 Debian 공식 저장소에 있는 것을 사용합니다.
+
+## 바뀌는 것
+
+| 항목 | 내용 |
+|---|---|
+| snap 차단 | `snapd`, `gnome-software-plugin-snap` 설치 금지 (APT pin). 이미 설치되어 있으면 제거할지 물어봄 |
+| 테마 | Yaru 테마 (창, 아이콘, 커서, 소리, 셸), 주황 강조색 |
+| 폰트 | Ubuntu Sans 11, Ubuntu Sans Mono 11, 창 제목 Ubuntu Sans Bold 11 |
+| Dock | 왼쪽에 고정, 화면 높이 전체, 실행 중 앱은 점 표시, 클릭하면 창 펼치기 (Ubuntu Dock과 같은 설정) |
+| 확장 | AppIndicator(트레이 아이콘), 바탕화면 아이콘(오른쪽 아래부터), Tiling Assistant(창 타일링), User Themes |
+| 창 | 최소화·최대화·닫기 버튼, 핫코너 끔, Super+Tab 앱 전환, Alt+Tab 창 전환, 터치패드 탭 클릭 |
+| 배경화면 | Ubuntu 공식 배경화면 |
+
+## 요구 사항
+
+- Debian sid (다른 버전은 `--force`로 실행할 수 있지만 시험하지 않았습니다)
+- GNOME (`sudo apt install gnome-core`)
+- Ubuntu 폰트를 쓰려면 APT 소스의 Components에 `non-free`가 있어야 합니다.
+  없으면 폰트 설정만 건너뜁니다.
+
+```
+Components: main contrib non-free non-free-firmware
+```
+
+## 사용법
+
+```bash
+git clone https://github.com/amane1234/Make-Debian-look-like-Ubuntu.git
+```
+
+```bash
+cd Make-Debian-look-like-Ubuntu
+```
+
+먼저 무엇이 바뀌는지 미리 봅니다. 아무것도 변경하지 않습니다.
+
+```bash
+sudo ./ubuntu-look.sh --dry-run
+```
+
+적용합니다.
+
+```bash
+sudo ./ubuntu-look.sh
+```
+
+적용한 뒤 **로그아웃했다가 다시 로그인**하세요. Wayland에서는 셸을 재시작할 수 없어서
+Dock 등 확장은 다시 로그인해야 켜집니다.
+
+### 옵션
+
+| 옵션 | 설명 |
+|---|---|
+| `--dry-run` | 변경 없이 할 일만 표시 |
+| `--revert` | 이 스크립트가 바꾼 것을 되돌림 |
+| `--accent=색` | Yaru 강조색. `orange`(기본) `blue` `magenta` `olive` `prussiangreen` `purple` `red` `sage` `wartybrown` `yellow` |
+| `--dark` | 어두운 테마 |
+| `--user=이름` | 설정을 적용할 사용자 (기본: `sudo`를 실행한 사용자) |
+| `--no-user` | 시스템 기본값만 바꾸고 현재 사용자 설정은 건드리지 않음 |
+| `--with-apps` | Ubuntu 기본 앱의 deb 버전 설치: Firefox, Thunderbird, Rhythmbox, LibreOffice Writer, GNOME 소프트웨어, 도움말 |
+| `--with-flatpak` | snap 대신 Flatpak + Flathub + GNOME 소프트웨어 연동 |
+| `--skip=모듈,...` | 지정한 모듈 건너뛰기 |
+| `--only=모듈,...` | 지정한 모듈만 실행 |
+| `-y`, `--yes` | 확인 질문 없이 진행 |
+| `--force` | Debian sid가 아니어도 진행 |
+
+예시:
+
+```bash
+sudo ./ubuntu-look.sh --accent=blue --dark --with-flatpak
+```
+
+```bash
+sudo ./ubuntu-look.sh --skip=wallpaper
+```
+
+### 모듈
+
+| 모듈 | 기본 실행 | 내용 |
+|---|---|---|
+| `nosnap` | O | snap 차단 |
+| `packages` | O | Yaru 테마, Ubuntu 폰트, GNOME 확장, gnome-tweaks, Extension Manager 설치 |
+| `wallpaper` | O | Ubuntu 배경화면 설치 |
+| `defaults` | O | 시스템 기본값 변경 (새 사용자, 로그인 화면) |
+| `user` | O | 현재 사용자 계정에 같은 설정 적용 |
+| `apps` | `--with-apps` | Ubuntu 기본 앱 (deb) |
+| `flatpak` | `--with-flatpak` | Flatpak + Flathub |
+
+## 동작 방식
+
+- **시스템 기본값**: Ubuntu와 같은 방식으로
+  `/usr/share/glib-2.0/schemas/90_ubuntu-look.gschema.override`를 만들고 스키마를 다시 컴파일합니다.
+  새 사용자와 로그인 화면에 적용됩니다.
+- **현재 사용자**: 이미 자기 설정이 있는 사용자는 시스템 기본값이 보이지 않으므로,
+  같은 값을 `gsettings`로 직접 적용합니다. 바꾸기 전 값은
+  `/var/lib/ubuntu-look/user-<이름>.tsv`에 기록해 두었다가 `--revert` 때 되돌립니다.
+  켜져 있던 GNOME 확장 목록은 덮어쓰지 않고 추가만 합니다.
+- **배경화면**: archive.ubuntu.com에서 최신 LTS의 `ubuntu-wallpapers` 패키지를 받아
+  그림 파일만 `/usr/share/backgrounds/ubuntu-look/`에 넣습니다. Ubuntu 패키지 자체는 설치하지 않습니다.
+  배경화면 라이선스(CC-BY-SA 등)는 `/usr/share/doc/ubuntu-look-wallpapers/copyright`에 함께 넣습니다.
+- **snap 차단**: `/etc/apt/preferences.d/no-snap.pref`에 우선순위 -10 pin을 둡니다.
+  패키지를 설치하다 snap이 끼어들면 스크립트가 중단됩니다.
+- 바꾼 파일은 모두 `/var/lib/ubuntu-look/manifest`에 기록하고,
+  덮어쓴 파일은 `/var/backups/ubuntu-look/`에 백업합니다.
+
+## 되돌리기
+
+```bash
+sudo ./ubuntu-look.sh --revert
+```
+
+되돌리는 것:
+- 사용자 설정 (기록해 둔 이전 값으로)
+- 스크립트가 만든 파일 (덮어쓴 파일은 백업에서 복원)
+- snap 차단 (`no-snap.pref` 삭제)
+
+설치한 패키지는 그대로 남습니다.
+
+## 알려진 제한
+
+- Debian의 Yaru 셸 테마는 GNOME 버전보다 늦게 따라오는 경우가 있습니다.
+  상단바나 메뉴가 어색하면 Extension Manager에서 **User Themes** 확장만 끄세요.
+- GTK4/libadwaita 앱은 Yaru 테마를 따르지 않고 강조색만 따릅니다. Ubuntu도 마찬가지입니다.
+- 로그인 화면(GDM)은 시스템 기본값을 따르는 부분(아이콘, 커서, 폰트 등)만 바뀔 수 있습니다.
+  `/etc/gdm3/greeter.dconf-defaults`에 설정된 값이 우선하며, GDM 셸 테마와 Ubuntu 로고는 바꾸지 않습니다.
+
+## 상표
+
+Ubuntu는 Canonical Ltd.의 상표입니다. 이 프로젝트는 Canonical과 관련이 없으며
+Canonical이 보증하지도 않습니다.
