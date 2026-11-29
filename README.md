@@ -135,6 +135,13 @@ sudo ./ubuntu-look.sh --revert
 - 로그인 화면(GDM)은 시스템 기본값을 따르는 부분(아이콘, 커서, 폰트 등)만 바뀔 수 있습니다.
   `/etc/gdm3/greeter.dconf-defaults`에 설정된 값이 우선하며, GDM 셸 테마와 Ubuntu 로고는 바꾸지 않습니다.
 
+## 라이선스
+
+[0BSD](LICENSE) (BSD Zero Clause License). 누구나 자유롭게 사용, 복사, 수정, 배포할 수 있으며
+상업적 이용도 가능합니다. 저작권 표시도 남기지 않아도 됩니다.
+
+스크립트가 내려받는 Ubuntu 배경화면은 이 저장소에 포함되어 있지 않으며 각자의 라이선스(CC-BY-SA 등)를 따릅니다.
+
 ## 상표
 
 Ubuntu는 Canonical Ltd.의 상표입니다. 이 프로젝트는 Canonical과 관련이 없으며
