@@ -15,8 +15,9 @@ Debian sid(unstable)의 GNOME 데스크톱을 Ubuntu처럼 꾸미는 스크립�
 | 항목 | 내용 |
 |---|---|
 | snap 차단 | `snapd`, `gnome-software-plugin-snap` 설치 금지 (APT pin). 이미 설치되어 있으면 제거할지 물어봄 |
+| APT 소스 | Debian 저장소에 `contrib non-free non-free-firmware`를 자동으로 추가 (Ubuntu 폰트가 non-free에 있음) |
 | 테마 | Yaru 테마 (창, 아이콘, 커서, 소리, 셸), 주황 강조색 |
-| 폰트 | Ubuntu Sans 11, Ubuntu Sans Mono 11, 창 제목 Ubuntu Sans Bold 11 |
+| 폰트 | Ubuntu Sans 11, Ubuntu Sans Mono 11, 창 제목 Ubuntu Sans Bold 11. Noto 컬러 이모지, Liberation 글꼴도 설치 |
 | Dock | 왼쪽에 고정, 화면 높이 전체, 실행 중 앱은 점 표시, 클릭하면 창 펼치기 (Ubuntu Dock과 같은 설정) |
 | 확장 | AppIndicator(트레이 아이콘), 바탕화면 아이콘(오른쪽 아래부터), Tiling Assistant(창 타일링), User Themes |
 | 창 | 최소화·최대화·닫기 버튼, 핫코너 끔, 터치패드 탭 클릭 |
@@ -44,8 +45,11 @@ GNOME Terminal, `x-terminal-emulator`, xterm 순서로 찾습니다.
 
 - Debian sid (다른 버전은 `--force`로 실행할 수 있지만 시험하지 않았습니다)
 - GNOME (`sudo apt install gnome-core`)
-- Ubuntu 폰트를 쓰려면 APT 소스의 Components에 `non-free`가 있어야 합니다.
-  없으면 폰트 설정만 건너뜁니다.
+- 인터넷 연결 (패키지, 배경화면, Flatpak 앱을 내려받습니다)
+
+Ubuntu 폰트는 Debian의 `non-free`에 있습니다. APT 소스에 `contrib`/`non-free`가 없으면
+`sources` 모듈이 바뀔 내용을 보여 주고 물어본 뒤 자동으로 추가합니다 (`-y`면 묻지 않음).
+직접 하려면 Components를 다음처럼 바꾸면 됩니다.
 
 ```
 Components: main contrib non-free non-free-firmware
@@ -87,7 +91,8 @@ Dock 등 확장은 다시 로그인해야 켜집니다.
 | `--user=이름` | 설정을 적용할 사용자 (기본: `sudo`를 실행한 사용자) |
 | `--no-user` | 시스템 기본값만 바꾸고 현재 사용자 설정은 건드리지 않음 |
 | `--with-apps` | Ubuntu 기본 앱의 deb 버전 설치: Firefox, Thunderbird, Rhythmbox, LibreOffice Writer, GNOME 소프트웨어, 도움말 |
-| `--with-flatpak` | snap 대신 Flatpak + Flathub + GNOME 소프트웨어 연동 |
+| `--with-flatpak` | snap 대신 Flatpak + Flathub + GNOME 소프트웨어 연동. Flathub에서 Firefox를 내려받아 기본 브라우저로 지정 |
+| `--with-mscorefonts` | Microsoft 핵심 글꼴(Arial, Times New Roman 등) 설치. 이 옵션을 주면 Microsoft EULA에 동의한 것으로 처리합니다 |
 | `--skip=모듈,...` | 지정한 모듈 건너뛰기 |
 | `--only=모듈,...` | 지정한 모듈만 실행 |
 | `-y`, `--yes` | 확인 질문 없이 진행 |
@@ -108,16 +113,27 @@ sudo ./ubuntu-look.sh --skip=wallpaper
 | 모듈 | 기본 실행 | 내용 |
 |---|---|---|
 | `nosnap` | O | snap 차단 |
-| `packages` | O | Yaru 테마, Ubuntu 폰트, GNOME 확장, gnome-tweaks, Extension Manager 설치 |
+| `sources` | O | APT 소스에 `contrib non-free non-free-firmware` 추가 |
+| `packages` | O | Yaru 테마, Ubuntu 폰트, GNOME 확장, gnome-tweaks, Extension Manager, curl 설치 |
+| `mscorefonts` | `--with-mscorefonts` | Microsoft 핵심 글꼴 (`ttf-mscorefonts-installer`가 인터넷에서 내려받음) |
 | `wallpaper` | O | Ubuntu 배경화면 설치 |
 | `defaults` | O | 시스템 기본값 변경 (새 사용자, 로그인 화면) |
 | `terminal` | O | Ctrl+Alt+T 터미널 단축키 |
 | `user` | O | 현재 사용자 계정에 같은 설정 적용 (Ctrl+Alt+T 포함) |
 | `apps` | `--with-apps` | Ubuntu 기본 앱 (deb) |
-| `flatpak` | `--with-flatpak` | Flatpak + Flathub |
+| `flatpak` | `--with-flatpak` | Flatpak + Flathub, Flathub Firefox (`--with-apps`로 deb Firefox를 쓰면 설치하지 않음) |
 
 ## 동작 방식
 
+- **APT 소스**: `/etc/apt/sources.list`, `sources.list.d/*.list`(한 줄 형식), `sources.list.d/*.sources`(deb822 형식)에서
+  `main`이 있는 Debian 저장소 항목에만 빠진 구성요소를 덧붙입니다. `*.debian.org`이거나,
+  미러(`…/debian`)이면서 배포판 이름이 Debian 코드명(`sid`, `trixie` 등)인 항목이 대상입니다.
+  다른 저장소, cdrom, `Enabled: no` 항목, 주석은 건드리지 않습니다. 원본은 백업했다가 `--revert` 때 복원합니다.
+  Debian 저장소가 하나도 없으면(DVD로만 설치한 경우) `sources.list.d/debian.sources`를 새로 만들지 물어봅니다.
+- **Flathub Firefox**: 시스템 전체(`--system`)에 설치하고, 대상 사용자의
+  `~/.var/app/org.mozilla.firefox/config/fontconfig/fonts.conf`에 비트맵 글꼴을 끄는 설정을 넣습니다
+  (사용자 권한으로 작성). 기본 브라우저를 바꾸기 전 값은 `/var/lib/ubuntu-look/browser-<이름>`에 기록합니다.
+  Dock에는 deb Firefox, Flatpak Firefox, Firefox ESR 순서로 있는 것을 넣습니다.
 - **시스템 기본값**: Ubuntu와 같은 방식으로
   `/usr/share/glib-2.0/schemas/90_ubuntu-look.gschema.override`를 만들고 스키마를 다시 컴파일합니다.
   새 사용자와 로그인 화면에 적용됩니다.
@@ -130,7 +146,7 @@ sudo ./ubuntu-look.sh --skip=wallpaper
   새 사용자용 기본값은 dconf 시스템 DB(`/etc/dconf/db/local.d/90-ubuntu-look-terminal`)에 넣습니다.
   `/etc/dconf/profile/user`가 없으면 만들고, 이미 있는데 `system-db:local`이 없으면
   새 사용자 기본값만 건너뜁니다. 실행기는 `/usr/local/bin/ubuntu-look-terminal`입니다.
-- **배경화면**: archive.ubuntu.com에서 최신 LTS의 `ubuntu-wallpapers` 패키지를 받아
+- **배경화면**: curl이 없으면 먼저 설치하고, archive.ubuntu.com에서 최신 LTS의 `ubuntu-wallpapers` 패키지를 받아
   그림 파일만 `/usr/share/backgrounds/ubuntu-look/`에 넣습니다. Ubuntu 패키지 자체는 설치하지 않습니다.
   배경화면 라이선스(CC-BY-SA 등)는 `/usr/share/doc/ubuntu-look-wallpapers/copyright`에 함께 넣습니다.
 - **snap 차단**: `/etc/apt/preferences.d/no-snap.pref`에 우선순위 -10 pin을 둡니다.
@@ -146,10 +162,11 @@ sudo ./ubuntu-look.sh --revert
 
 되돌리는 것:
 - 사용자 설정 (기록해 둔 이전 상태로. Ctrl+Alt+T 단축키도 제거)
-- 스크립트가 만든 파일 (덮어쓴 파일은 백업에서 복원)
+- 기본 브라우저 (Flathub Firefox로 바꿨다면 이전 브라우저로)
+- 스크립트가 만든 파일 (덮어쓴 파일은 백업에서 복원). APT 소스도 원래대로 돌아갑니다
 - snap 차단 (`no-snap.pref` 삭제)
 
-설치한 패키지는 그대로 남습니다.
+설치한 패키지와 Flatpak 앱은 그대로 남습니다. APT 소스가 돌아갔으니 `sudo apt-get update`를 실행하세요.
 
 ## 알려진 제한
 

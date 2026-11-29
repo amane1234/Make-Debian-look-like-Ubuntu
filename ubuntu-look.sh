@@ -11,19 +11,21 @@
 #
 # 모듈 (기본 실행):
 #   nosnap     snapd 를 APT 에서 차단 (설치되어 있으면 제거 제안)
-#   packages   Yaru 테마, Ubuntu 폰트, Dock·AppIndicator·데스크톱 아이콘·타일링 확장
+#   sources    APT 소스에 contrib non-free non-free-firmware 추가 (Ubuntu 폰트가 non-free 에 있음)
+#   packages   Yaru 테마, Ubuntu 폰트, Dock·AppIndicator·데스크톱 아이콘·타일링 확장, curl
 #   wallpaper  Ubuntu 기본 배경화면 (archive.ubuntu.com 의 .deb 에서 그림만 추출)
 #   defaults   시스템 기본값(gschema override) — 새 사용자·로그인 화면에 적용
 #   terminal   Ctrl+Alt+T 로 터미널 열기 (Ubuntu 와 같은 단축키)
 #   user       현재 사용자 계정에 같은 설정 적용 (이전 값은 기록해 두었다가 되돌림)
 # 모듈 (선택):
+#   mscorefonts Microsoft 핵심 글꼴 (ttf-mscorefonts-installer 가 인터넷에서 내려받음)
 #   apps       Ubuntu 기본 앱 (deb 버전): Firefox, Thunderbird, Rhythmbox, LibreOffice Writer...
-#   flatpak    snap 대신 Flatpak + Flathub + GNOME 소프트웨어 연동
+#   flatpak    snap 대신 Flatpak + Flathub + GNOME 소프트웨어 연동, Flathub 에서 Firefox 설치
 #
 set -Eeuo pipefail
 umask 022
 
-readonly VERSION="1.0.0"
+readonly VERSION="1.1.0"
 readonly SELF="${0##*/}"
 readonly STATE_DIR="/var/lib/ubuntu-look"
 readonly MANIFEST="$STATE_DIR/manifest"
@@ -32,8 +34,11 @@ readonly BACKUP_DIR
 readonly OVERRIDE="/usr/share/glib-2.0/schemas/90_ubuntu-look.gschema.override"
 readonly WALL_DIR="/usr/share/backgrounds/ubuntu-look"
 readonly WALL_POOL="https://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-wallpapers/"
-readonly DEFAULT_MODULES="nosnap packages wallpaper defaults terminal user"
-readonly ALL_MODULES="nosnap packages apps flatpak wallpaper defaults terminal user"
+readonly DEFAULT_MODULES="nosnap sources packages wallpaper defaults terminal user"
+readonly ALL_MODULES="nosnap sources packages mscorefonts apps flatpak wallpaper defaults terminal user"
+readonly APT_WANT_COMPONENTS="contrib non-free non-free-firmware"
+readonly FLATHUB_URL="https://dl.flathub.org/repo/flathub.flatpakrepo"
+readonly FF_FLATPAK="org.mozilla.firefox"
 
 # Ctrl+Alt+T (사용자 지정 단축키)
 readonly TERM_LAUNCHER="/usr/local/bin/ubuntu-look-terminal"
@@ -59,6 +64,7 @@ NO_USER=0
 
 WRITE_CHANGED=0
 TMP_ROOT=""
+APT_UPDATED=0
 
 # 확장 UUID (Debian 패키지 기준)
 readonly EXT_DOCK="dash-to-dock@micxgx.gmail.com"
@@ -80,9 +86,13 @@ PKGS=(
   fonts-ubuntu-sans        # non-free
   fonts-ubuntu-sans-mono   # non-free
   fonts-ubuntu             # non-free (Ubuntu Mono 등)
+  fonts-noto-color-emoji   # Ubuntu 기본 이모지 글꼴
+  "fonts-liberation2|fonts-liberation"
   gnome-tweaks
   gnome-shell-extension-manager
   dconf-cli
+  curl                     # 배경화면 내려받기에 필요 (Debian 기본 설치에는 없음)
+  ca-certificates
 )
 
 APP_PKGS=(
@@ -235,7 +245,11 @@ install_pkgs() {
 
   if (( ${#unavailable[@]} )); then
     warn "설치 후보가 없는 패키지: ${unavailable[*]}"
-    warn "Ubuntu 폰트는 non-free 에 있습니다. APT 소스 Components 에 'main contrib non-free non-free-firmware' 가 있는지 확인하세요."
+    if [[ " ${unavailable[*]} " == *" fonts-ubuntu"* || " ${unavailable[*]} " == *" ttf-mscorefonts"* ]]; then
+      warn "Ubuntu 폰트는 non-free, Microsoft 글꼴은 contrib 에 있습니다. sources 모듈을 실행하거나 APT 소스 Components 에 'main contrib non-free non-free-firmware' 를 넣으세요."
+    fi
+    (( DRY_RUN )) && module_enabled sources &&
+      info "(dry-run 이라 APT 소스를 바꾸기 전 기준입니다. 실제 실행에서는 sources 모듈 뒤에 다시 확인합니다)"
   fi
   if (( ${#to_install[@]} == 0 )); then
     (( ${#unavailable[@]} )) || ok "모두 설치되어 있습니다"
@@ -298,7 +312,7 @@ font_installed() {
 # 즐겨찾기(Dock) — Ubuntu 순서, 실제로 있는 앱만
 favorites() {
   local -a cands=(
-    "firefox.desktop firefox-esr.desktop"
+    "firefox.desktop org.mozilla.firefox.desktop firefox-esr.desktop"
     "thunderbird.desktop org.mozilla.Thunderbird.desktop"
     "org.gnome.Nautilus.desktop"
     "org.gnome.Rhythmbox3.desktop"
@@ -443,11 +457,189 @@ EOF
   fi
 }
 
-mod_packages() {
-  have apt-get || { warn "apt-get 없음 — 건너뜀"; return 0; }
+# APT 소스 파일(표준입력)의 Debian 저장소 항목에 빠진 구성요소를 덧붙여 출력.
+# fix_sources 형식(list|sources) 표시파일
+#   - 'main' 이 있는 Debian 저장소 항목만 고침:
+#     *.debian.org 이거나, 미러(…/debian)인데 배포판 이름이 Debian 코드명(sid, trixie …)인 것
+#   - 다른 저장소, cdrom, 'Enabled: no' 항목, 주석은 그대로 둠
+#   - Debian 항목을 하나라도 찾으면 표시파일에 기록
+fix_sources() {
+  awk -v fmt="$1" -v flag="$2" -v want="$APT_WANT_COMPONENTS" '
+    # Debian 코드명/별칭 (뒤에 -updates, -security, -backports 등이 붙을 수 있음)
+    function debian_suite(suites,   n, a, i, b) {
+      n = split(suites, a, /[ \t]+/)
+      for (i = 1; i <= n; i++) {
+        b = a[i]; sub(/-.*/, "", b)
+        if (b ~ /^(sid|unstable|testing|experimental|rc-buggy|buster|bullseye|bookworm|trixie|forky|duke)$/) return 1
+      }
+      return 0
+    }
+    function is_debian(uris, suites,   n, a, i) {
+      n = split(uris, a, /[ \t]+/)
+      for (i = 1; i <= n; i++) {
+        if (a[i] ~ /^cdrom:/ || a[i] !~ /\/debian(-security)?\/?$/) continue
+        if (a[i] ~ /^[a-z+]+:\/\/([^\/]*\.)?debian\.org(:[0-9]+)?\// || debian_suite(suites)) return 1
+      }
+      return 0
+    }
+    # 빠진 구성요소 (" contrib non-free ..."), main 이 없으면 ""
+    function missing(comps,   n, a, i, has, out) {
+      n = split(comps, a, /[ \t]+/)
+      for (i = 1; i <= n; i++) has[a[i]] = 1
+      if (!("main" in has)) return ""
+      print "1" > flag
+      out = ""
+      n = split(want, a, " ")
+      for (i = 1; i <= n; i++) if (!(a[i] in has)) out = out " " a[i]
+      return out
+    }
+    function flush(   i, l, uris, suites, ci, en, comps, add) {
+      uris = ""; suites = ""; ci = 0; en = 1
+      for (i = 1; i <= nb; i++) {
+        l = buf[i]
+        if (l ~ /^[Uu][Rr][Ii][Ss]:/)                 { uris = l; sub(/^[^:]*:[ \t]*/, "", uris) }
+        else if (l ~ /^[Ss][Uu][Ii][Tt][Ee][Ss]:/)    { suites = l; sub(/^[^:]*:[ \t]*/, "", suites) }
+        else if (l ~ /^[Cc][Oo][Mm][Pp][Oo][Nn][Ee][Nn][Tt][Ss]:/) ci = i
+        else if (l ~ /^[Ee][Nn][Aa][Bb][Ll][Ee][Dd]:[ \t]*[Nn][Oo]/) en = 0
+      }
+      if (ci && en && is_debian(uris, suites)) {
+        comps = buf[ci]; sub(/^[^:]*:[ \t]*/, "", comps); sub(/[ \t]+$/, "", comps)
+        add = missing(comps)
+        if (add != "") { sub(/[ \t]+$/, "", buf[ci]); buf[ci] = buf[ci] add }
+      }
+      for (i = 1; i <= nb; i++) print buf[i]
+      nb = 0
+    }
+    fmt == "sources" {
+      if ($0 ~ /^[ \t]*$/) { flush(); print; next }
+      buf[++nb] = $0
+      next
+    }
+    fmt == "list" {
+      line = $0
+      if (line ~ /^[ \t]*deb(-src)?[ \t]/) {
+        body = line; cmt = ""
+        if ((p = index(body, "#")) > 0) { cmt = substr(body, p); body = substr(body, 1, p - 1) }
+        sub(/[ \t]+$/, "", body)
+        rest = body; sub(/^[ \t]*deb(-src)?[ \t]+/, "", rest)
+        ok = 1
+        if (rest ~ /^\[/) ok = sub(/^\[[^]]*\][ \t]*/, "", rest)
+        n = split(rest, f, /[ \t]+/)
+        if (ok && n >= 3 && is_debian(f[1], f[2])) {
+          comps = ""
+          for (i = 3; i <= n; i++) comps = comps " " f[i]
+          add = missing(comps)
+          if (add != "") line = body add (cmt != "" ? " " cmt : "")
+        }
+      }
+      print line
+    }
+    END { if (fmt == "sources") flush() }
+  '
+}
+
+# Debian 항목이 하나도 없을 때(예: DVD 로만 설치) 쓸 기본 소스
+default_sources() {
+  local c=sid
+  if ! grep -qs sid /etc/debian_version; then
+    # shellcheck disable=SC1091
+    c=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-}")
+  fi
+  [[ -n $c ]] || return 1
+  local comps="main $APT_WANT_COMPONENTS" key=/usr/share/keyrings/debian-archive-keyring.gpg
+  echo "# ubuntu-look 가 생성한 파일입니다."
+  if [[ $c == sid ]]; then
+    printf 'Types: deb\nURIs: http://deb.debian.org/debian/\nSuites: sid\nComponents: %s\nSigned-By: %s\n' "$comps" "$key"
+  else
+    printf 'Types: deb\nURIs: http://deb.debian.org/debian/\nSuites: %s %s-updates\nComponents: %s\nSigned-By: %s\n\n' "$c" "$c" "$comps" "$key"
+    printf 'Types: deb\nURIs: http://security.debian.org/debian-security/\nSuites: %s-security\nComponents: %s\nSigned-By: %s\n' "$c" "$comps" "$key"
+  fi
+}
+
+apt_update() {
+  (( APT_UPDATED )) && return 0
   info "패키지 목록 갱신"
   try apt-get update
+  APT_UPDATED=1
+}
+
+mod_sources() {
+  local d f fmt out flag
+  local -a files=() outs=()
+  d=$(tmpdir); flag="$d/found"
+  for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [[ -f $f ]] || continue
+    case $f in *.sources) fmt=sources ;; *) fmt=list ;; esac
+    out="$d/${#files[@]}"
+    fix_sources "$fmt" "$flag" <"$f" >"$out"
+    if ! cmp -s "$f" "$out"; then
+      files+=("$f"); outs+=("$out")
+    fi
+  done
+
+  if [[ ! -s $flag ]]; then
+    warn "APT 소스에 Debian 공식 저장소가 없습니다 (DVD 로만 설치한 경우 등)"
+    out="$d/default.sources"
+    if ! default_sources >"$out"; then
+      warn "Debian 버전을 알 수 없어 건너뜁니다"
+      return 0
+    fi
+    sed 's/^/      /' "$out"
+    if (( DRY_RUN )) || confirm "/etc/apt/sources.list.d/debian.sources 를 위 내용으로 만들까요?"; then
+      put_file "$out" /etc/apt/sources.list.d/debian.sources
+      APT_UPDATED=0; (( DRY_RUN )) || apt_update
+    else
+      warn "건너뜁니다. Ubuntu 폰트 등 일부 패키지를 설치할 수 없습니다"
+    fi
+    return 0
+  fi
+
+  if (( ${#files[@]} == 0 )); then
+    ok "이미 $APT_WANT_COMPONENTS 가 켜져 있습니다"
+    return 0
+  fi
+
+  info "Debian 저장소에 '$APT_WANT_COMPONENTS' 를 추가합니다 (Ubuntu 폰트가 non-free 에 있음)"
+  local i
+  for i in "${!files[@]}"; do
+    diff -u "${files[i]}" "${outs[i]}" | sed 's/^/      /' || true
+  done
+  if (( ! DRY_RUN )) && ! confirm "APT 소스를 이렇게 바꿀까요? (원본은 백업되며 --revert 로 되돌립니다)"; then
+    warn "건너뜁니다. Ubuntu 폰트 등 non-free 패키지는 설치되지 않습니다"
+    return 0
+  fi
+  for i in "${!files[@]}"; do
+    put_file "${outs[i]}" "${files[i]}"
+  done
+  APT_UPDATED=0
+  (( DRY_RUN )) || apt_update
+}
+
+mod_packages() {
+  have apt-get || { warn "apt-get 없음 — 건너뜀"; return 0; }
+  apt_update
   install_pkgs "${PKGS[@]}"
+}
+
+# Microsoft 핵심 글꼴 (Arial, Times New Roman, Verdana 등).
+# 패키지는 contrib 에 있고, 설치할 때 글꼴 파일을 인터넷에서 내려받습니다.
+# --with-mscorefonts 를 직접 지정한 것을 Microsoft EULA 동의로 보고 미리 답해 둡니다.
+mod_mscorefonts() {
+  have apt-get || { warn "apt-get 없음 — 건너뜀"; return 0; }
+  apt_update
+  if pkg_installed ttf-mscorefonts-installer; then
+    ok "이미 설치되어 있습니다"
+    return 0
+  fi
+  info "Microsoft 글꼴 사용권(EULA)에 동의한 것으로 설정합니다 (--with-mscorefonts)"
+  local answer="ttf-mscorefonts-installer msttcorefonts/accepted-mscorefonts-eula select true"
+  if (( DRY_RUN )); then
+    printf '    [dry-run] debconf-set-selections <<< "%s"\n' "$answer"
+  else
+    printf '%s\n' "$answer" | debconf-set-selections || warn "EULA 답을 미리 넣지 못했습니다"
+  fi
+  info "글꼴 파일을 인터넷에서 내려받습니다 (몇 분 걸릴 수 있음)"
+  install_pkgs ttf-mscorefonts-installer
 }
 
 mod_apps() {
@@ -455,12 +647,99 @@ mod_apps() {
   install_pkgs "${APP_PKGS[@]}"
 }
 
+target_user_ok() {
+  (( ! NO_USER )) && [[ -n $TARGET_USER && $TARGET_USER != root ]] &&
+    id "$TARGET_USER" >/dev/null 2>&1
+}
+
+# 대상 사용자 권한으로 명령 실행 (flatpak 내보내기 경로를 찾을 수 있게 XDG_DATA_DIRS 지정)
+as_user() {
+  runuser -u "$TARGET_USER" -- env \
+    XDG_CURRENT_DESKTOP=GNOME \
+    XDG_DATA_DIRS="/var/lib/flatpak/exports/share:/usr/local/share:/usr/share" \
+    "$@"
+}
+
 mod_flatpak() {
+  apt_update
   install_pkgs flatpak gnome-software-plugin-flatpak
-  if have flatpak; then
-    try flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  if ! have flatpak && (( ! DRY_RUN )); then
+    warn "flatpak 이 설치되지 않아 건너뜁니다"
+    return 0
+  fi
+  try flatpak remote-add --if-not-exists flathub "$FLATHUB_URL"
+
+  # Firefox: deb(--with-apps) 를 쓰면 Flatpak 은 설치하지 않음
+  if pkg_installed firefox || module_enabled apps; then
+    info "Firefox deb 를 사용하므로 Flathub Firefox 는 설치하지 않습니다"
+    return 0
+  fi
+  if (( ! DRY_RUN )) && flatpak info --system "$FF_FLATPAK" >/dev/null 2>&1; then
+    ok "Flathub Firefox 가 이미 설치되어 있습니다"
   else
-    run flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    info "Flathub 에서 Firefox 를 내려받아 설치합니다"
+    try flatpak install --system -y --noninteractive flathub "$FF_FLATPAK"
+  fi
+  if (( ! DRY_RUN )) && ! flatpak info --system "$FF_FLATPAK" >/dev/null 2>&1; then
+    warn "Firefox Flatpak 이 없어 기본 브라우저 설정은 건너뜁니다"
+    return 0
+  fi
+  target_user_ok || { info "대상 사용자가 없어 Firefox 사용자 설정은 건너뜁니다"; return 0; }
+  firefox_flatpak_user
+}
+
+# Firefox Flatpak 의 사용자 설정: 비트맵 글꼴 끄기, 기본 브라우저로 지정
+firefox_flatpak_user() {
+  local home dir conf
+  home=$(getent passwd "$TARGET_USER" | cut -d: -f6)
+  dir="$home/.var/app/$FF_FLATPAK/config/fontconfig"
+  conf="$dir/fonts.conf"
+
+  # 사용자 홈 안의 파일은 사용자 권한으로 만듦 (root 소유 폴더가 생기지 않게)
+  if (( DRY_RUN )); then
+    printf '    [dry-run] %s 작성 (비트맵 글꼴 끄기, 사용자 %s)\n' "$conf" "$TARGET_USER"
+  elif [[ -e $conf ]]; then
+    ok "이미 있음: $conf"
+  else
+    as_user mkdir -p "$dir"
+    # shellcheck disable=SC2016  # $1 은 sh 안에서 풀림
+    as_user sh -c 'cat >"$1"' sh "$conf" <<'EOF'
+<?xml version='1.0'?>
+<!DOCTYPE fontconfig SYSTEM 'fonts.dtd'>
+<!-- ubuntu-look 가 생성한 파일입니다. Firefox Flatpak 에서 비트맵 글꼴을 쓰지 않습니다. -->
+<fontconfig>
+  <selectfont><rejectfont><pattern>
+    <patelt name="scalable"><bool>false</bool></patelt>
+  </pattern></rejectfont></selectfont>
+</fontconfig>
+EOF
+    manifest_add FILE "$conf" NEW
+    ok "작성: $conf"
+  fi
+
+  if ! have xdg-settings; then
+    info "xdg-settings 가 없어 기본 브라우저 설정은 건너뜁니다 (xdg-utils 패키지)"
+    return 0
+  fi
+  local want="$FF_FLATPAK.desktop" cur rec="$STATE_DIR/browser-$TARGET_USER"
+  if (( DRY_RUN )); then
+    printf '    [dry-run] %s 의 기본 브라우저를 %s 로 지정\n' "$TARGET_USER" "$want"
+    return 0
+  fi
+  cur=$(as_user xdg-settings get default-web-browser 2>/dev/null || true)
+  if [[ $cur == "$want" ]]; then
+    ok "기본 브라우저가 이미 Firefox Flatpak 입니다"
+    return 0
+  fi
+  # 처음 바꿀 때의 값만 기록 (--revert 때 되돌림)
+  if [[ ! -f $rec ]]; then
+    mkdir -p "$STATE_DIR"
+    printf '%s\n' "$cur" >"$rec"
+  fi
+  if as_user xdg-settings set default-web-browser "$want"; then
+    ok "기본 브라우저: Firefox (Flatpak)"
+  else
+    warn "기본 브라우저를 바꾸지 못했습니다"
   fi
 }
 
@@ -469,7 +748,12 @@ mod_wallpaper() {
     ok "배경화면이 이미 있습니다: $WALL_DIR"
     return 0
   fi
-  have curl || { warn "curl 없음 — 배경화면 건너뜀"; return 0; }
+  if ! have curl; then
+    info "curl 이 없어 먼저 설치합니다"
+    apt_update
+    install_pkgs curl ca-certificates
+    have curl || (( DRY_RUN )) || { warn "curl 을 설치하지 못해 배경화면은 건너뜁니다"; return 0; }
+  fi
 
   local listing deb
   info "Ubuntu 배경화면 패키지 찾는 중: $WALL_POOL"
@@ -793,6 +1077,24 @@ do_revert() {
     fi
   done
 
+  local rec old
+  for rec in "$STATE_DIR"/browser-*; do
+    [[ -f $rec && $rec != *.reverted ]] || continue
+    u=${rec##*/browser-}
+    old=$(head -n1 "$rec")
+    if [[ -z $old ]]; then
+      info "사용자 '$u' 의 이전 기본 브라우저 기록이 비어 있어 그대로 둡니다"
+    elif id "$u" >/dev/null 2>&1 && (( ! DRY_RUN )) && have xdg-settings; then
+      TARGET_USER=$u
+      if as_user xdg-settings set default-web-browser "$old"; then
+        mv "$rec" "$rec.reverted"
+        ok "사용자 '$u' 기본 브라우저 복원: $old"
+      fi
+    else
+      run echo "사용자 '$u' 기본 브라우저 복원: $old"
+    fi
+  done
+
   if [[ -f $MANIFEST ]]; then
     local type key val
     while IFS=$'\t' read -r type key val; do
@@ -811,8 +1113,9 @@ do_revert() {
 
   have glib-compile-schemas && try glib-compile-schemas /usr/share/glib-2.0/schemas/
   have dconf && [[ -d /etc/dconf/db/local.d ]] && try dconf update
-  ok "완료. 설치한 패키지는 남아 있습니다. 로그아웃 후 다시 로그인하세요."
+  ok "완료. 설치한 패키지와 Flatpak 앱은 남아 있습니다. 로그아웃 후 다시 로그인하세요."
   info "snap 차단도 해제되었습니다 (/etc/apt/preferences.d/no-snap.pref 삭제)"
+  info "APT 소스를 바꿨다면 원래대로 되돌렸습니다. 'sudo apt-get update' 를 실행하세요"
 }
 
 # ================================================================ 시작
@@ -831,14 +1134,16 @@ $SELF $VERSION — Debian sid GNOME 을 Ubuntu 처럼 (snap 없이)
   --user=이름          설정을 적용할 사용자 (기본: sudo 를 실행한 사용자)
   --no-user            시스템 기본값만 바꾸고 현재 사용자는 건드리지 않음
   --with-apps          Ubuntu 기본 앱(deb) 설치: Firefox, Thunderbird, Rhythmbox, LibreOffice Writer...
-  --with-flatpak       snap 대신 Flatpak + Flathub 설정
+  --with-flatpak       snap 대신 Flatpak + Flathub 설정, Flathub 에서 Firefox 설치
+  --with-mscorefonts   Microsoft 핵심 글꼴 설치 (Microsoft EULA 에 동의하는 것으로 처리)
   --skip=모듈,...      건너뛸 모듈
   --only=모듈,...      이 모듈만 실행
   -y, --yes            확인 질문 없이 진행
   --force              Debian sid 가 아니어도 진행
   -h, --help
 
-모듈: $ALL_MODULES   (apps, flatpak 은 선택)
+모듈: $ALL_MODULES
+      (mscorefonts, apps, flatpak 은 선택)
 
 예시:
   sudo ./$SELF --dry-run
@@ -860,6 +1165,7 @@ parse_args() {
       --no-user)       NO_USER=1 ;;
       --with-apps)     EXTRA+=",apps" ;;
       --with-flatpak)  EXTRA+=",flatpak" ;;
+      --with-mscorefonts) EXTRA+=",mscorefonts" ;;
       --skip=*)        SKIP=${a#*=} ;;
       --only=*)        ONLY=${a#*=} ;;
       -y|--yes)        ASSUME_YES=1 ;;
