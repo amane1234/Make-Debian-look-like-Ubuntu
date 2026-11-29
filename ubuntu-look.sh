@@ -14,6 +14,7 @@
 #   packages   Yaru 테마, Ubuntu 폰트, Dock·AppIndicator·데스크톱 아이콘·타일링 확장
 #   wallpaper  Ubuntu 기본 배경화면 (archive.ubuntu.com 의 .deb 에서 그림만 추출)
 #   defaults   시스템 기본값(gschema override) — 새 사용자·로그인 화면에 적용
+#   terminal   Ctrl+Alt+T 로 터미널 열기 (Ubuntu 와 같은 단축키)
 #   user       현재 사용자 계정에 같은 설정 적용 (이전 값은 기록해 두었다가 되돌림)
 # 모듈 (선택):
 #   apps       Ubuntu 기본 앱 (deb 버전): Firefox, Thunderbird, Rhythmbox, LibreOffice Writer...
@@ -31,8 +32,18 @@ readonly BACKUP_DIR
 readonly OVERRIDE="/usr/share/glib-2.0/schemas/90_ubuntu-look.gschema.override"
 readonly WALL_DIR="/usr/share/backgrounds/ubuntu-look"
 readonly WALL_POOL="https://archive.ubuntu.com/ubuntu/pool/main/u/ubuntu-wallpapers/"
-readonly DEFAULT_MODULES="nosnap packages wallpaper defaults user"
-readonly ALL_MODULES="nosnap packages apps flatpak wallpaper defaults user"
+readonly DEFAULT_MODULES="nosnap packages wallpaper defaults terminal user"
+readonly ALL_MODULES="nosnap packages apps flatpak wallpaper defaults terminal user"
+
+# Ctrl+Alt+T (사용자 지정 단축키)
+readonly TERM_LAUNCHER="/usr/local/bin/ubuntu-look-terminal"
+readonly KB_SCHEMA="org.gnome.settings-daemon.plugins.media-keys"
+readonly KB_DIR="org/gnome/settings-daemon/plugins/media-keys"
+readonly KB_PATH="/$KB_DIR/custom-keybindings/ubuntu-look-terminal/"
+readonly KB_NAME="터미널"
+readonly KB_BINDING="<Primary><Alt>t"
+readonly DCONF_PROFILE="/etc/dconf/profile/user"
+readonly DCONF_KEYFILE="/etc/dconf/db/local.d/90-ubuntu-look-terminal"
 
 MODE="apply"
 DRY_RUN=0
@@ -152,7 +163,7 @@ manifest_add() {
 
 # 파일 설치 (원본 파일 → 대상). 기존 파일은 백업.
 put_file() {
-  local src=$1 dest=$2 show_diff=${3:-0}
+  local src=$1 dest=$2 show_diff=${3:-0} mode=${4:-0644}
   WRITE_CHANGED=0
   if [[ -f $dest ]] && cmp -s "$src" "$dest"; then
     ok "이미 적용됨: $dest"
@@ -181,16 +192,16 @@ put_file() {
       manifest_add FILE "$dest" NEW
     fi
   fi
-  install -D -m 0644 "$src" "$dest"
+  install -D -m "$mode" "$src" "$dest"
   ok "작성: $dest"
 }
 
-# 표준입력 → 파일 (텍스트, dry-run 에서 diff 표시)
+# 표준입력 → 파일 (텍스트, dry-run 에서 diff 표시): write_file 경로 [권한]
 write_file() {
-  local dest=$1 tmp
+  local dest=$1 mode=${2:-0644} tmp
   tmp=$(mktemp)
   cat >"$tmp"
-  put_file "$tmp" "$dest" 1
+  put_file "$tmp" "$dest" 1 "$mode"
   rm -f "$tmp"
 }
 
@@ -526,6 +537,74 @@ EOF
   info "배경화면 라이선스(CC-BY-SA 등): /usr/share/doc/ubuntu-look-wallpapers/copyright"
 }
 
+# Ctrl+Alt+T 로 터미널 열기.
+# GNOME 의 '사용자 지정 단축키'는 경로가 있는 스키마라서 gschema override 로는
+# 기본값을 줄 수 없습니다. 그래서 새 사용자용 기본값은 dconf 시스템 DB 에 넣고,
+# 현재 사용자에게는 user 모듈이 gsettings 로 적용합니다.
+mod_terminal() {
+  write_file "$TERM_LAUNCHER" 0755 <<'LAUNCHER'
+#!/bin/sh
+# ubuntu-look 가 생성한 파일입니다.
+# Ctrl+Alt+T 로 새 터미널 창을 엽니다. 기본 터미널(xdg-terminal-exec)이 있으면
+# 그것을 쓰고, 없으면 설치된 터미널을 차례로 찾습니다.
+if command -v xdg-terminal-exec >/dev/null 2>&1; then
+  exec xdg-terminal-exec "$@"
+fi
+if command -v ptyxis >/dev/null 2>&1; then
+  exec ptyxis --new-window "$@"
+fi
+for t in kgx gnome-terminal x-terminal-emulator xterm; do
+  if command -v "$t" >/dev/null 2>&1; then
+    exec "$t" "$@"
+  fi
+done
+if command -v notify-send >/dev/null 2>&1; then
+  notify-send "터미널을 찾을 수 없습니다" "예: sudo apt install gnome-console"
+fi
+exit 1
+LAUNCHER
+
+  # 새 사용자 기본값 (dconf 시스템 DB). 사용자가 직접 정한 값이 있으면 그쪽이 우선.
+  if [[ -f $DCONF_PROFILE ]] && ! grep -qx 'system-db:local' "$DCONF_PROFILE"; then
+    warn "$DCONF_PROFILE 에 'system-db:local' 이 없어 새 사용자 기본값은 건너뜁니다"
+    return 0
+  fi
+  if [[ ! -f $DCONF_PROFILE ]]; then
+    printf 'user-db:user\nsystem-db:local\n' | write_file "$DCONF_PROFILE"
+  fi
+  write_file "$DCONF_KEYFILE" <<EOF
+# ubuntu-look 가 생성한 파일입니다. Ctrl+Alt+T 로 터미널 열기 (새 사용자 기본값)
+[$KB_DIR]
+custom-keybindings=['$KB_PATH']
+
+[${KB_PATH:1:${#KB_PATH}-2}]
+name='$KB_NAME'
+command='$TERM_LAUNCHER'
+binding='$KB_BINDING'
+EOF
+
+  if have dconf; then
+    try dconf update
+  elif (( ! DRY_RUN )); then
+    warn "dconf 명령이 없습니다 (dconf-cli 패키지). 'sudo dconf update' 후 새 사용자에게 적용됩니다"
+  fi
+}
+
+# 현재 사용자에게 적용할 Ctrl+Alt+T 설정 (작업<TAB>스키마<TAB>키<TAB>값)
+# 단축키 내용을 먼저 넣고, 마지막에 목록에 추가해야 바로 동작합니다.
+gen_terminal_user() {
+  if [[ ! -x $TERM_LAUNCHER ]]; then
+    (( DRY_RUN )) && module_enabled terminal || return 0
+  fi
+  local t=$'\t' rs="$KB_SCHEMA.custom-keybinding:$KB_PATH"
+  cat <<EOF
+set${t}$rs${t}name${t}'$KB_NAME'
+set${t}$rs${t}command${t}'$TERM_LAUNCHER'
+set${t}$rs${t}binding${t}'$KB_BINDING'
+add${t}$KB_SCHEMA${t}custom-keybindings${t}['$KB_PATH']
+EOF
+}
+
 mod_defaults() {
   local data
   data=$(gen_settings)
@@ -556,9 +635,39 @@ mod_defaults() {
 write_user_runner() {
   cat >"$1" <<'RUNNER'
 #!/usr/bin/env bash
-# 입력: 작업<TAB>스키마<TAB>키<TAB>값   (작업 = set | add | del)
+# 입력: 작업<TAB>스키마<TAB>키<TAB>값   (작업 = set | add | del | reset)
 # REC 가 지정되면 바꾸기 전 값을 기록
 set -u
+
+# 사용자 DB 만 보는 dconf 프로필. 사용자가 직접 정한 값인지 확인하는 데 씀.
+# (gsettings get 은 시스템 기본값까지 섞어서 보여 주므로 구분할 수 없음)
+UP=$(mktemp)
+echo 'user-db:user' >"$UP"
+trap 'rm -f "$UP"' EXIT
+
+# 스키마의 dconf 경로. 경로가 붙은 스키마(id:path)는 그 경로를 그대로 사용.
+schema_path() {
+  case $1 in *:*) echo "${1#*:}"; return ;; esac
+  grep -hoE "<schema [^>]*id=\"$1\"[^>]*>" /usr/share/glib-2.0/schemas/*.gschema.xml 2>/dev/null |
+    grep -oE 'path="[^"]+"' | head -n1 | cut -d'"' -f2
+}
+
+# 바꾸기 전 상태 기록: 사용자가 정한 값이면 그 값, 아니면 reset
+record() {
+  local s=$1 k=$2 cur=$3 p uv
+  awk -F'\t' -v s="$s" -v k="$k" '$2==s && $3==k {f=1} END {exit !f}' "$REC" && return 0
+  p=$(schema_path "$s")
+  if [[ -n $p ]] && command -v dconf >/dev/null 2>&1; then
+    uv=$(DCONF_PROFILE=$UP dconf read "$p$k" 2>/dev/null)
+    if [[ -z $uv ]]; then
+      printf 'reset\t%s\t%s\t-\n' "$s" "$k" >>"$REC"
+    else
+      printf 'set\t%s\t%s\t%s\n' "$s" "$k" "$uv" >>"$REC"
+    fi
+  else
+    printf 'set\t%s\t%s\t%s\n' "$s" "$k" "$cur" >>"$REC"
+  fi
+}
 items() {
   sed -e 's/^@as //' -e 's/^\[//' -e 's/\]$//' <<<"$1" | tr ',' '\n' |
     sed -e "s/^ *'//" -e "s/' *\$//" | grep -v '^$'
@@ -574,8 +683,13 @@ while IFS=$'\t' read -r op s k v; do
     echo "  ! 이 시스템에 없는 설정이라 건너뜀: $s $k"
     continue
   fi
+  if [[ $op == reset ]]; then
+    gsettings reset "$s" "$k" || echo "  ! 초기화 실패: $s $k"
+    continue
+  fi
   cur=$(gsettings get "$s" "$k")
-  [[ -n ${REC:-} ]] && printf 'set\t%s\t%s\t%s\n' "$s" "$k" "$cur" >>"$REC"
+  # 처음 바꿀 때의 상태만 기록 (다시 실행해도 원래 값이 유지되도록)
+  [[ -n ${REC:-} ]] && record "$s" "$k" "$cur"
   case $op in
     set) new=$v ;;
     add) new=$( { items "$cur"; items "$v"; } | awk '!seen[$0]++' | to_list ) ;;
@@ -598,6 +712,7 @@ user_apply() {
   local -a envs=("DATA=$work/data.tsv")
   if [[ -n $rec ]]; then
     install -m 666 /dev/null "$work/rec.tsv"
+    [[ -f $rec ]] && cat "$rec" >"$work/rec.tsv"
     envs+=("REC=$work/rec.tsv")
   fi
 
@@ -638,6 +753,9 @@ mod_user() {
       next
     }
     { print "set", $1, $2, $3 }')
+  local term
+  term=$(gen_terminal_user)
+  [[ -n $term ]] && data+=$'\n'"$term"
 
   if (( DRY_RUN )); then
     info "[dry-run] 사용자 '$TARGET_USER' 에게 적용할 설정:"
@@ -648,13 +766,11 @@ mod_user() {
   local f restore="$STATE_DIR/user-$TARGET_USER.tsv"
   f=$(tmpdir)/data.tsv
   printf '%s\n' "$data" >"$f"
-  if [[ -f $restore ]]; then
-    info "이전 값은 첫 실행 때 이미 기록해 두었습니다: $restore"
-    user_apply "$f"
-  else
-    user_apply "$f" "$restore"
-  fi
+  # 이미 기록된 키는 처음 값을 유지하고, 새로 추가된 키만 기록
+  user_apply "$f" "$restore"
   ok "사용자 '$TARGET_USER' 에 적용 완료"
+  [[ -n $term ]] && info "Ctrl+Alt+T: 터미널 열기 (설정 > 키보드 > 사용자 지정 단축키 에서 바꿀 수 있음)"
+  return 0
 }
 
 # ================================================================ 되돌리기
@@ -694,6 +810,7 @@ do_revert() {
   fi
 
   have glib-compile-schemas && try glib-compile-schemas /usr/share/glib-2.0/schemas/
+  have dconf && [[ -d /etc/dconf/db/local.d ]] && try dconf update
   ok "완료. 설치한 패키지는 남아 있습니다. 로그아웃 후 다시 로그인하세요."
   info "snap 차단도 해제되었습니다 (/etc/apt/preferences.d/no-snap.pref 삭제)"
 }

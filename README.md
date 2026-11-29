@@ -19,8 +19,26 @@ Debian sid(unstable)의 GNOME 데스크톱을 Ubuntu처럼 꾸미는 스크립�
 | 폰트 | Ubuntu Sans 11, Ubuntu Sans Mono 11, 창 제목 Ubuntu Sans Bold 11 |
 | Dock | 왼쪽에 고정, 화면 높이 전체, 실행 중 앱은 점 표시, 클릭하면 창 펼치기 (Ubuntu Dock과 같은 설정) |
 | 확장 | AppIndicator(트레이 아이콘), 바탕화면 아이콘(오른쪽 아래부터), Tiling Assistant(창 타일링), User Themes |
-| 창 | 최소화·최대화·닫기 버튼, 핫코너 끔, Super+Tab 앱 전환, Alt+Tab 창 전환, 터치패드 탭 클릭 |
+| 창 | 최소화·최대화·닫기 버튼, 핫코너 끔, 터치패드 탭 클릭 |
+| 단축키 | Ctrl+Alt+T 터미널, Super+Tab 앱 전환, Alt+Tab 창 전환, Super+D 바탕화면 보기 등 (아래 표) |
 | 배경화면 | Ubuntu 공식 배경화면 |
+
+### 단축키
+
+| 단축키 | 동작 | 출처 |
+|---|---|---|
+| Ctrl+Alt+T | 새 터미널 창 열기 | 이 스크립트 (`terminal` 모듈) |
+| Super+D, Ctrl+Super+D, Ctrl+Alt+D | 바탕화면 보기 | Ubuntu 기본 설정 |
+| Super+Tab / Shift+Super+Tab | 앱 전환 | Ubuntu 기본 설정 |
+| Alt+Tab / Shift+Alt+Tab | 창 전환 (Debian 기본은 앱 전환) | Ubuntu 기본 설정 |
+| Super+← / Super+→ / Super+↑ | 왼쪽 절반 / 오른쪽 절반 / 최대화 | Tiling Assistant |
+| Super+숫자패드 1~9 | 4분할·절반 배치 | Tiling Assistant |
+| Super+1~9 | Dock의 앱 실행·전환 | GNOME / Dock |
+| Super+L, Super+A, Super+V, PrintScreen | 잠금, 앱 목록, 알림, 스크린샷 | GNOME 기본 (Debian과 Ubuntu가 같음) |
+
+Ctrl+Alt+T는 GNOME 설정 > 키보드 > 사용자 지정 단축키에 "터미널"로 등록되므로 거기서 바꿀 수 있습니다.
+터미널은 `xdg-terminal-exec`가 있으면 그것을 쓰고, 없으면 Ptyxis, GNOME Console(`kgx`),
+GNOME Terminal, `x-terminal-emulator`, xterm 순서로 찾습니다.
 
 ## 요구 사항
 
@@ -93,7 +111,8 @@ sudo ./ubuntu-look.sh --skip=wallpaper
 | `packages` | O | Yaru 테마, Ubuntu 폰트, GNOME 확장, gnome-tweaks, Extension Manager 설치 |
 | `wallpaper` | O | Ubuntu 배경화면 설치 |
 | `defaults` | O | 시스템 기본값 변경 (새 사용자, 로그인 화면) |
-| `user` | O | 현재 사용자 계정에 같은 설정 적용 |
+| `terminal` | O | Ctrl+Alt+T 터미널 단축키 |
+| `user` | O | 현재 사용자 계정에 같은 설정 적용 (Ctrl+Alt+T 포함) |
 | `apps` | `--with-apps` | Ubuntu 기본 앱 (deb) |
 | `flatpak` | `--with-flatpak` | Flatpak + Flathub |
 
@@ -103,9 +122,14 @@ sudo ./ubuntu-look.sh --skip=wallpaper
   `/usr/share/glib-2.0/schemas/90_ubuntu-look.gschema.override`를 만들고 스키마를 다시 컴파일합니다.
   새 사용자와 로그인 화면에 적용됩니다.
 - **현재 사용자**: 이미 자기 설정이 있는 사용자는 시스템 기본값이 보이지 않으므로,
-  같은 값을 `gsettings`로 직접 적용합니다. 바꾸기 전 값은
+  같은 값을 `gsettings`로 직접 적용합니다. 바꾸기 전 상태는
   `/var/lib/ubuntu-look/user-<이름>.tsv`에 기록해 두었다가 `--revert` 때 되돌립니다.
-  켜져 있던 GNOME 확장 목록은 덮어쓰지 않고 추가만 합니다.
+  사용자가 직접 정해 둔 값은 그 값으로, 정한 적 없는 값은 기본값으로 되돌립니다.
+  켜져 있던 GNOME 확장 목록과 사용자 지정 단축키 목록은 덮어쓰지 않고 추가만 합니다.
+- **Ctrl+Alt+T**: GNOME의 사용자 지정 단축키는 gschema override로 기본값을 줄 수 없어서,
+  새 사용자용 기본값은 dconf 시스템 DB(`/etc/dconf/db/local.d/90-ubuntu-look-terminal`)에 넣습니다.
+  `/etc/dconf/profile/user`가 없으면 만들고, 이미 있는데 `system-db:local`이 없으면
+  새 사용자 기본값만 건너뜁니다. 실행기는 `/usr/local/bin/ubuntu-look-terminal`입니다.
 - **배경화면**: archive.ubuntu.com에서 최신 LTS의 `ubuntu-wallpapers` 패키지를 받아
   그림 파일만 `/usr/share/backgrounds/ubuntu-look/`에 넣습니다. Ubuntu 패키지 자체는 설치하지 않습니다.
   배경화면 라이선스(CC-BY-SA 등)는 `/usr/share/doc/ubuntu-look-wallpapers/copyright`에 함께 넣습니다.
@@ -121,7 +145,7 @@ sudo ./ubuntu-look.sh --revert
 ```
 
 되돌리는 것:
-- 사용자 설정 (기록해 둔 이전 값으로)
+- 사용자 설정 (기록해 둔 이전 상태로. Ctrl+Alt+T 단축키도 제거)
 - 스크립트가 만든 파일 (덮어쓴 파일은 백업에서 복원)
 - snap 차단 (`no-snap.pref` 삭제)
 
