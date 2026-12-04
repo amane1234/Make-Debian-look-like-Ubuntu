@@ -26,7 +26,7 @@
   ./macos_touchpad_gnome.py --width-mm 105        # 해상도가 0으로 나올 때: 터치패드 가로 길이(mm)
 
 로그인이 안 되면: Ctrl+Alt+F3 으로 TTY 에 로그인해
-  rm ~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome.conf
+  rm ~/.config/systemd/user/org.gnome.Shell@*.service.d/macos-touchpad-gnome.conf
 
 곡선 값: omarchy-mac 프로젝트가 macOS 27의 기본 트랙패드 곡선(이동 속도 0.6875)을
 libinput 64개 점으로 맞춘 값. 점은 손가락 속도 11mm/s 간격이라 step만 해상도에 맞추면 됩니다.
@@ -73,7 +73,31 @@ LIB_DIR = os.path.join(HOME, ".local", "lib", "macos-touchpad-gnome")
 LIB_PATH = os.path.join(LIB_DIR, "libmacos-touchpad-gestures.so")
 CONF_DIR = os.path.join(CONFIG_HOME, "macos-touchpad-gnome")
 CONF_PATH = os.path.join(CONF_DIR, "gestures.conf")
-SHELL_UNIT = "org.gnome.Shell@wayland.service"
+
+
+def detect_shell_unit():
+    """실행 중인 gnome-shell 이 속한 systemd 사용자 유닛 이름을 찾습니다.
+    (org.gnome.Shell@wayland.service 또는 org.gnome.Shell@user.service 등 배포판마다 다릅니다)"""
+    uid = os.getuid()
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        pids = []
+    for pid in pids:
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            if open(f"/proc/{pid}/comm").read().strip() != "gnome-shell":
+                continue
+            unit = open(f"/proc/{pid}/cgroup").read().strip().rsplit("/", 1)[-1]
+        except OSError:
+            continue
+        if unit.startswith("org.gnome.Shell@") and unit.endswith(".service"):
+            return unit
+    return "org.gnome.Shell@wayland.service"
+
+
+SHELL_UNIT = detect_shell_unit()
 DROPIN_DIR = os.path.join(CONFIG_HOME, "systemd", "user", SHELL_UNIT + ".d")
 DROPIN_PATH = os.path.join(DROPIN_DIR, "macos-touchpad-gnome.conf")
 # three_finger_drag_gnome.py 의 라이브러리. LD_PRELOAD 는 한 파일에 같이 적어야 둘 다 로드됩니다.
@@ -705,10 +729,11 @@ def interactive_choices(saved, current_profile):
     else:
         print("\n스크롤·제스처 속도 조절은 gnome-shell 에 작은 라이브러리를 로드합니다"
               " (사용자 계정에만, 처음 한 번은 다시 로그인 필요).")
-        if not ask_yes_no("스크롤·제스처 속도를 조절할까요?", False):
+        if not ask_yes_no("스크롤·제스처 속도를 조절할까요?", True):
             return accel, False, user
 
-    print("\n배율을 입력하세요. 1.0 = GNOME 기본 속도, 작으면 느리고 크면 빠릅니다. Enter = 지금 값 유지")
+    print("\n배율을 입력하세요. 1.0 = GNOME 기본 속도, 작으면 느리고 크면 빠릅니다.")
+    print("Enter = 지금 값 유지 (처음이면 1.0, 속도가 바뀌지 않음). 예: 스크롤을 느리게 하려면 0.5")
     print("(스크롤은 두 손가락, 세 손가락 쓸기는 작업 공간 전환·개요 제스처)")
     for key in ORDER:
         user[key] = ask_factor(key, user[key])
