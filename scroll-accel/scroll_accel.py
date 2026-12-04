@@ -11,16 +11,26 @@ speed-dependent gain. libinput then computes scroll from the amplified
 coordinates. Tap, click, palm handling, natural scroll, kinetic scroll, etc.
 all keep working because the virtual device is still a normal touchpad.
 
+Optionally (--inertia) it also adds macOS-style inertial scrolling for every app:
+when two fingers lift while moving, a second virtual device keeps emitting
+decaying wheel events until the speed dies out or a finger touches the pad.
+Apps with their own kinetic scrolling (GTK4, Firefox) will then coast twice.
+
 Trade-off: the virtual pad's coordinate range is widened (see --margin) so the
 amplified coordinates fit, which disables libinput's edge-zone palm rejection.
 """
-import argparse, math, signal, sys, time
+import argparse, math, select, signal, sys, time
 
 EV_SYN, EV_KEY, EV_ABS = 0, 1, 3
 SYN_REPORT, SYN_DROPPED = 0, 3
 ABS_X, ABS_Y = 0x00, 0x01
 ABS_MT_SLOT, ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0x2F, 0x35, 0x36, 0x39
 # BTN_TOUCH and the BTN_TOOL_* finger counters (released after SYN_DROPPED)
+# a scroll that paused longer than this before the fingers lifted gets no inertia
+RELEASE_STALE = 0.06
+REL_X, REL_Y, REL_HWHEEL, REL_WHEEL = 0x00, 0x01, 0x06, 0x08
+REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES = 0x0B, 0x0C
+BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
 TOUCH_KEYS = (0x14A, 0x145, 0x14D, 0x14E, 0x14F, 0x148)
 
 
@@ -43,12 +53,17 @@ class Transformer:
         self.smooth = smooth
         self.slots = {}          # slot -> [tracking_id, x, y]
         self.cur_slot = 0
+        self.release = None      # (vx, vy) mm/s when a two-finger scroll just ended
+        self.touched = False     # a new finger landed in the last frame
         self.reset()
 
     def reset(self):
         self.offx = self.offy = 0.0
         self.prev = None         # (cx, cy, t) of previous 2-finger frame
         self.vel = 0.0
+        self.vx = self.vy = 0.0  # smoothed output centroid velocity, mm/s
+        self.have_v = False
+        self.last_move = -1e9
 
     def release_all(self):
         """Events that lift every contact on the virtual pad; forgets all state.
@@ -73,6 +88,9 @@ class Transformer:
         """frame: list of (type, code, value) without the SYN_REPORT.
         Returns the rewritten list of events."""
         # pass 1: update raw state
+        self.release, self.touched = None, False
+        was_scrolling = self.prev is not None
+        n_before = sum(1 for s in self.slots.values() if s[0] != -1)
         slot = self.cur_slot
         for typ, code, val in frame:
             if typ != EV_ABS:
@@ -91,6 +109,10 @@ class Transformer:
         start_slot, self.cur_slot = self.cur_slot, slot
 
         active = [s for s in self.slots.values() if s[0] != -1]
+        self.touched = len(active) > n_before
+        if (was_scrolling and len(active) < 2 and not self.touched
+                and t - self.last_move <= RELEASE_STALE):
+            self.release = (self.vx, self.vy)
         if not active:
             self.reset()
         elif len(active) == 2 and all(s[1] is not None and s[2] is not None for s in active):
@@ -103,13 +125,23 @@ class Transformer:
                     dx, dy = cx - px, cy - py
                     speed = math.hypot(dx / self.rx, dy / self.ry) / dt
                     self.vel += self.smooth * (speed - self.vel) if self.vel else speed - self.vel
-                    g = self.curve(self.vel) - 1.0
+                    k = self.curve(self.vel)
+                    g = k - 1.0
+                    ivx, ivy = dx / self.rx / dt * k, dy / self.ry / dt * k
+                    if self.have_v:
+                        self.vx += self.smooth * (ivx - self.vx)
+                        self.vy += self.smooth * (ivy - self.vy)
+                    else:
+                        self.vx, self.vy, self.have_v = ivx, ivy, True
+                    self.last_move = t
                     self.offx = max(-self.mx, min(self.mx, self.offx + dx * g))
                     self.offy = max(-self.my, min(self.my, self.offy + dy * g))
             self.prev = (cx, cy, t)
         else:
             self.prev = None     # keep offset until all fingers lift (no jumps)
             self.vel = 0.0
+            self.vx = self.vy = 0.0
+            self.have_v = False
 
         # pass 2: emit with offsets applied
         ox, oy = int(round(self.offx)), int(round(self.offy))
@@ -143,6 +175,63 @@ class Transformer:
                     out += extra
             if cur != slot:
                 out.append((EV_ABS, ABS_MT_SLOT, slot))
+        return out
+
+
+class Inertia:
+    """Exponentially decaying wheel events after a two-finger scroll ends.
+
+    Speeds are in mm/s of finger travel. Output is hi-res wheel units
+    (120 per notch); `scale` converts mm of finger travel to those units."""
+    TICK = 1 / 125
+
+    def __init__(self, tau=0.35, scale=100.0, start=40.0, stop=3.0, invert=False):
+        self.tau, self.scale, self.start, self.stop = tau, scale, start, stop
+        self.sign = -1.0 if invert else 1.0
+        self.cancel()
+
+    def cancel(self):
+        self.active = False
+        self.vx = self.vy = 0.0
+        self.t = 0.0
+        self.acc = [0.0, 0.0]    # fractional hi-res units, (horizontal, vertical)
+        self.low = [0, 0]        # hi-res units not yet reported as whole notches
+
+    def release(self, vx, vy, t):
+        """Start coasting at the finger speed (mm/s) at time t, if it is fast enough."""
+        if math.hypot(vx, vy) >= self.start:
+            self.cancel()
+            self.vx, self.vy, self.t, self.active = vx, vy, t, True
+
+    def timeout(self):
+        return self.TICK if self.active else None
+
+    def tick(self, t):
+        """Advance to time t; returns [(code, value)] REL events to write."""
+        if not self.active:
+            return []
+        dt = max(t - self.t, 0.0)
+        self.t = t
+        decay = math.exp(-dt / self.tau)
+        travel = self.tau * (1.0 - decay)      # integral of exp(-s/tau) over dt
+        # natural scrolling: content follows the fingers (down -> wheel up, right -> wheel left)
+        self.acc[0] += -self.vx * travel * self.scale * self.sign
+        self.acc[1] += self.vy * travel * self.scale * self.sign
+        self.vx *= decay
+        self.vy *= decay
+        if math.hypot(self.vx, self.vy) < self.stop:
+            self.active = False
+        out = []
+        for i, (hi, lo) in enumerate(((REL_HWHEEL_HI_RES, REL_HWHEEL), (REL_WHEEL_HI_RES, REL_WHEEL))):
+            n = int(self.acc[i])
+            if n:
+                self.acc[i] -= n
+                self.low[i] += n
+                out.append((hi, n))
+                notches = int(self.low[i] / 120)     # truncates toward zero
+                if notches:
+                    self.low[i] -= notches * 120
+                    out.append((lo, notches))
         return out
 
 
@@ -196,6 +285,16 @@ def main():
     ap.add_argument('--v1', type=float, default=400.0, help='mm/s where max gain is reached')
     ap.add_argument('--power', type=float, default=1.5, help='curve steepness (default 1.5)')
     ap.add_argument('--smooth', type=float, default=0.4, help='speed EMA factor 0-1')
+    ap.add_argument('--inertia', action='store_true',
+                    help='macOS-style inertial scrolling after two fingers lift')
+    ap.add_argument('--inertia-tau', type=float, default=0.35, metavar='SEC',
+                    help='inertia decay time constant; larger coasts longer (default 0.35)')
+    ap.add_argument('--inertia-scale', type=float, default=100.0, metavar='N',
+                    help='wheel units (120 = one notch) per mm of finger travel (default 100)')
+    ap.add_argument('--inertia-start', type=float, default=40.0, metavar='MM/S',
+                    help='minimum finger speed when lifting to start inertia (default 40)')
+    ap.add_argument('--inertia-invert', action='store_true',
+                    help='reverse inertia direction (if your mouse uses natural scrolling)')
     ap.add_argument('--margin', type=float, default=20.0,
                     help='extra coordinate range, in multiples of pad size (default 20)')
     a = ap.parse_args()
@@ -205,6 +304,8 @@ def main():
         ap.error('--v0 must be >= 0; --base, --gmax and --power must be > 0')
     if not 0 < a.smooth <= 1:
         ap.error('--smooth must be in (0, 1]')
+    if a.inertia_tau <= 0 or a.inertia_scale <= 0 or a.inertia_start < 0:
+        ap.error('--inertia-tau and --inertia-scale must be > 0; --inertia-start must be >= 0')
     if a.margin < 2:
         ap.error('--margin must be at least 2')
 
@@ -244,36 +345,66 @@ def main():
                     bustype=dev.info.bustype, **kw)
     except (OSError, PermissionError) as err:
         sys.exit('cannot create uinput device (run as root? modprobe uinput?): %s' % err)
+    inertia = wheel = None
+    if a.inertia:
+        try:
+            wheel = UInput(events={
+                e.EV_REL: [REL_X, REL_Y, REL_WHEEL, REL_HWHEEL, REL_WHEEL_HI_RES, REL_HWHEEL_HI_RES],
+                e.EV_KEY: [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE]}, name='scroll-accel inertia')
+        except (OSError, PermissionError) as err:
+            ui.close()
+            sys.exit('cannot create inertia uinput device: %s' % err)
+        inertia = Inertia(a.inertia_tau, a.inertia_scale, a.inertia_start, invert=a.inertia_invert)
     tr = Transformer(Curve(a.base, a.gmax, a.v0, a.v1, a.power), res_x, res_y, mx, my, a.smooth)
 
     try:
         dev.grab()
     except OSError as err:
         ui.close()
+        if wheel: wheel.close()
         sys.exit('cannot grab %s (another instance running?): %s' % (dev.path, err))
     # systemd stops us with SIGTERM: leave through the normal cleanup path
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print('accelerating %s (%s) -> %s' % (dev.path, dev.name, ui.device.path), file=sys.stderr)
     frame, dropped = [], False
-    try:
-        for ev in dev.read_loop():
-            if ev.type == EV_SYN:
-                if ev.code == SYN_DROPPED:
-                    frame, dropped = [], True
-                elif ev.code == SYN_REPORT:
-                    if dropped:
-                        # state of the real pad is unknown: lift everything on the clone
-                        dropped, frame = False, []
-                        for t, c, v in tr.release_all():
-                            ui.write(t, c, v)
-                        ui.syn()
-                        continue
-                    for t, c, v in tr.process(frame, ev.timestamp()):
+
+    def handle(ev):
+        nonlocal frame, dropped
+        if ev.type == EV_SYN:
+            if ev.code == SYN_DROPPED:
+                frame, dropped = [], True
+            elif ev.code == SYN_REPORT:
+                if dropped:
+                    # state of the real pad is unknown: lift everything on the clone
+                    dropped, frame = False, []
+                    if inertia: inertia.cancel()
+                    for t, c, v in tr.release_all():
                         ui.write(t, c, v)
                     ui.syn()
-                    frame = []
-            else:
-                frame.append((ev.type, ev.code, ev.value))
+                    return
+                for t, c, v in tr.process(frame, ev.timestamp()):
+                    ui.write(t, c, v)
+                ui.syn()
+                frame = []
+                if inertia:
+                    if tr.touched:
+                        inertia.cancel()
+                    if tr.release:
+                        inertia.release(*tr.release, time.monotonic())
+        else:
+            frame.append((ev.type, ev.code, ev.value))
+
+    try:
+        while True:
+            if select.select([dev.fd], [], [], inertia.timeout() if inertia else None)[0]:
+                for ev in dev.read():
+                    handle(ev)
+            if inertia:
+                evs = inertia.tick(time.monotonic())
+                for c, v in evs:
+                    wheel.write(e.EV_REL, c, v)
+                if evs:
+                    wheel.syn()
     except KeyboardInterrupt:
         pass
     except OSError as err:          # e.g. the touchpad went away
@@ -283,6 +414,7 @@ def main():
         try: dev.ungrab()
         except Exception: pass
         ui.close()
+        if wheel: wheel.close()
 
 
 if __name__ == '__main__':

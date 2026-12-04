@@ -104,5 +104,79 @@ class TransformTest(unittest.TestCase):
         self.assertEqual(tr.release_all(), [])      # nothing left to release
 
 
+
+class ReleaseTest(unittest.TestCase):
+    def scrolling(self, speed=400, frames=20, fps=125):
+        tr = s.Transformer(s.Curve(), 30, 30, BIG, BIG)
+        two_fingers(tr)
+        y, t = 1000, 0.0
+        for _ in range(frames):
+            t += 1 / fps
+            y += speed * 30 / fps
+            tr.process([(A, SLOT, 0), (A, Y, int(y)), (A, SLOT, 1), (A, Y, int(y))], t)
+        return tr, t
+
+    def test_release_reports_velocity(self):
+        tr, t = self.scrolling()
+        tr.process([(A, SLOT, 0), (A, TID, -1), (A, SLOT, 1), (A, TID, -1)], t + 0.008)
+        self.assertIsNotNone(tr.release)
+        vx, vy = tr.release
+        self.assertGreater(vy, 400)          # finger speed 400 mm/s times gain >= 1
+        self.assertAlmostEqual(vx, 0, delta=1)
+
+    def test_stale_release_gives_no_inertia(self):
+        tr, t = self.scrolling()
+        tr.process([(A, SLOT, 0), (A, TID, -1), (A, SLOT, 1), (A, TID, -1)], t + 0.5)
+        self.assertIsNone(tr.release)
+
+    def test_new_touch_flag(self):
+        tr, t = self.scrolling()
+        tr.process([(A, SLOT, 2), (A, TID, 9), (A, X, 100), (A, Y, 100)], t + 0.008)
+        self.assertTrue(tr.touched)
+        self.assertIsNone(tr.release)
+
+
+class InertiaTest(unittest.TestCase):
+    def run_out(self, inertia, vx, vy):
+        inertia.release(vx, vy, 0.0)
+        totals, t = {}, 0.0
+        while inertia.active and t < 10:
+            t += inertia.TICK
+            for c, v in inertia.tick(t):
+                totals[c] = totals.get(c, 0) + v
+        return totals, t
+
+    def test_total_distance_and_stop(self):
+        i = s.Inertia(tau=0.35, scale=100.0, start=40.0, stop=3.0)
+        totals, t = self.run_out(i, 0, 200.0)
+        # integral of v0*exp(-t/tau) = v0*tau mm, until the speed falls below 'stop'
+        expect = 200.0 * 0.35 * 100.0 * (1 - 3.0 / 200.0)
+        self.assertAlmostEqual(totals[s.REL_WHEEL_HI_RES], expect, delta=expect * 0.02)
+        self.assertLess(t, 3.0)
+        self.assertNotIn(s.REL_HWHEEL_HI_RES, totals)
+        self.assertEqual(totals[s.REL_WHEEL], int(totals[s.REL_WHEEL_HI_RES] / 120))
+
+    def test_directions(self):
+        down, _ = self.run_out(s.Inertia(), 0, 200.0)      # fingers moved down -> wheel up (natural)
+        self.assertGreater(down[s.REL_WHEEL_HI_RES], 0)
+        right, _ = self.run_out(s.Inertia(), 200.0, 0)     # fingers moved right -> wheel left
+        self.assertLess(right[s.REL_HWHEEL_HI_RES], 0)
+        inv, _ = self.run_out(s.Inertia(invert=True), 0, 200.0)
+        self.assertLess(inv[s.REL_WHEEL_HI_RES], 0)
+
+    def test_too_slow_does_not_start(self):
+        i = s.Inertia(start=40.0)
+        i.release(0, 10.0, 0.0)
+        self.assertFalse(i.active)
+        self.assertIsNone(i.timeout())
+
+    def test_cancel(self):
+        i = s.Inertia()
+        i.release(0, 300.0, 0.0)
+        self.assertTrue(i.tick(0.008))
+        i.cancel()
+        self.assertEqual(i.tick(0.016), [])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -337,10 +337,35 @@ sudo systemctl enable --now scroll-accel.service
 | `--v1` | 400 | 최대 배율에 도달하는 속도 (mm/s) |
 | `--power` | 1.5 | 곡선 가파르기 (클수록 빠를 때만 가속) |
 | `--smooth` | 0.4 | 속도 평활화 계수 (0–1) |
+| `--inertia` | 끔 | 두 손가락을 뗀 뒤 macOS처럼 관성 스크롤을 이어 줌 (아래 참고) |
+| `--inertia-tau` | 0.35 | 관성 감쇠 시간 상수(초). 클수록 오래 미끄러짐 |
+| `--inertia-scale` | 100 | 손가락 1mm당 휠 단위(120 = 한 칸). 클수록 멀리 감 |
+| `--inertia-start` | 40 | 손가락을 뗄 때 이 속도(mm/s) 이상이어야 관성 시작 |
+| `--inertia-invert` | | 관성 방향 반전 (마우스에 자연 스크롤을 켰을 때) |
 | `--margin` | 20 | 가상 패드 좌표 범위를 넓히는 정도 (패드 크기의 배수) |
 
 - 속도가 `--v0` 이하면 `--base`배, `--v1` 이상이면 `--gmax`배이고, 그 사이는 `--power` 곡선으로 올라갑니다.
 - 너무 빠르면 `--gmax`를 낮추고, 가속이 늦게 붙는 느낌이면 `--v0`/`--v1`을 낮추세요.
+
+### 관성 스크롤 (`--inertia`)
+
+GNOME은 관성 스크롤을 앱에 맡기기 때문에 GTK3, 터미널, 일부 Electron 앱 등은 손가락을 떼면 바로 멈춥니다.
+`--inertia`를 켜면 두 손가락으로 움직이다 뗄 때의 속도에서 시작해 지수로 줄어드는 휠 이벤트를
+가상 마우스(`scroll-accel inertia`)로 계속 내보내 모든 앱에서 같은 감속감을 만듭니다.
+패드에 손가락이 닿으면 즉시 멈춥니다.
+
+```bash
+sudo python3 scroll-accel/scroll_accel.py --inertia
+sudo python3 scroll-accel/scroll_accel.py --inertia --inertia-tau 0.5 --inertia-scale 150   # 더 길고 멀리
+```
+
+서비스로 쓰려면 `scroll-accel.service`의 `ExecStart`에 `--inertia`를 추가하세요.
+
+- 방향은 GNOME 터치패드 기본값인 자연 스크롤(손가락을 따라감) 기준입니다.
+  반대로 가면 `--inertia-invert`를 쓰세요. 휠 이벤트는 터치패드가 아니라 마우스 설정(`natural-scroll`)을 따릅니다.
+- GTK4, Firefox처럼 자체 관성이 있는 앱은 두 번 미끄러져 너무 멀리 갈 수 있습니다. `--inertia-tau`를 줄이거나 끄세요.
+- 멈춘 채로 손가락을 떼면(마지막 움직임 후 약 0.06초 이상) 관성이 시작되지 않습니다.
+- `--inertia-scale` 기본값은 추정치입니다. 실제 체감에 맞게 조절하세요. 실기에서 아직 테스트하지 않았습니다.
 
 ### 주의
 
