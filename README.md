@@ -287,6 +287,67 @@ rm ~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome
   배율이 겹치지 않도록 이 기능은 `--reset`으로 끄고 GNOME 설정을 쓰세요.
 - Wayland Scroll Factor 같은 비슷한 도구와 함께 쓰면 배율이 겹칩니다.
 
+## 추가 도구: macOS식 스크롤 가속 (scroll-accel)
+
+`scroll-accel/`은 터치패드 두 손가락 스크롤에 macOS처럼 **빠르게 쓸수록 더 멀리 가는 비선형 가속**을 줍니다.
+Wayland(libinput)에는 스크롤 가속이 없어서, 실제 터치패드를 grab하고 uinput 가상 터치패드로 이벤트를 다시 내보내면서
+손가락이 정확히 두 개일 때만 속도에 따라 움직임을 키웁니다. 탭, 클릭, 자연 스크롤, 관성 스크롤은 그대로 동작합니다.
+
+| 파일 | 설명 |
+| --- | --- |
+| `scroll-accel/scroll_accel.py` | 가속 데몬 본체 |
+| `scroll-accel/scroll-accel.service` | systemd 서비스 예시 |
+| `scroll-accel/test_transform.py` | 변환 로직 테스트 |
+
+### 설치와 사용
+
+root 권한(`/dev/input` grab, `/dev/uinput`)과 `python3-evdev`(1.6 이상)가 필요합니다.
+
+```bash
+sudo apt install python3-evdev
+
+# 1) 먼저 직접 실행해서 느낌 확인 (Ctrl+C로 끝내면 원래대로 돌아옵니다)
+sudo python3 scroll-accel/scroll_accel.py
+sudo python3 scroll-accel/scroll_accel.py --list               # 입력 장치 목록
+sudo python3 scroll-accel/scroll_accel.py --device /dev/input/event5   # 자동 감지가 틀릴 때
+sudo python3 scroll-accel/scroll_accel.py --gmax 6 --v1 300    # 값 조절
+
+# 2) 마음에 들면 상시 실행 (systemd 서비스)
+sudo install -m 755 scroll-accel/scroll_accel.py /usr/local/bin/scroll_accel.py
+sudo cp scroll-accel/scroll-accel.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now scroll-accel.service
+```
+
+설정을 바꾸려면 `/etc/systemd/system/scroll-accel.service`의 `ExecStart` 옵션을 고치고
+`sudo systemctl daemon-reload && sudo systemctl restart scroll-accel`을 실행하세요.
+끄려면 `sudo systemctl disable --now scroll-accel.service`(서비스 파일도 지우려면 `/etc/systemd/system/scroll-accel.service`와
+`/usr/local/bin/scroll_accel.py`를 삭제)를 실행합니다.
+
+### 옵션
+
+| 옵션 | 기본값 | 설명 |
+| --- | --- | --- |
+| `--device` | 자동 감지 | `/dev/input/eventN` 직접 지정 |
+| `--list` | | 입력 장치를 나열하고 종료 |
+| `--base` | 1.0 | 느리게 움직일 때의 배율 |
+| `--gmax` | 4.0 | 최대 배율 |
+| `--v0` | 30 | 가속이 시작되는 속도 (mm/s) |
+| `--v1` | 400 | 최대 배율에 도달하는 속도 (mm/s) |
+| `--power` | 1.5 | 곡선 가파르기 (클수록 빠를 때만 가속) |
+| `--smooth` | 0.4 | 속도 평활화 계수 (0–1) |
+| `--margin` | 20 | 가상 패드 좌표 범위를 넓히는 정도 (패드 크기의 배수) |
+
+- 속도가 `--v0` 이하면 `--base`배, `--v1` 이상이면 `--gmax`배이고, 그 사이는 `--power` 곡선으로 올라갑니다.
+- 너무 빠르면 `--gmax`를 낮추고, 가속이 늦게 붙는 느낌이면 `--v0`/`--v1`을 낮추세요.
+
+### 주의
+
+- 가상 터치패드의 좌표 범위를 넓히기 때문에 libinput의 **가장자리 팜 거부가 꺼집니다**.
+- 가상 장치 이름은 원래 이름 뒤에 `(accel)`이 붙습니다. 실제 장치는 grab되어 이 데몬이 켜져 있는 동안 직접 쓸 수 없습니다.
+- `macos_touchpad_gnome.py`의 스크롤 배율과 함께 쓰면 배율이 겹칩니다. 둘 중 하나만 쓰세요.
+- 리눅스 실기에서 아직 테스트하지 않았습니다.
+
 ## 추가 도구: 세 손가락 드래그
 
 `three_finger_drag_gnome.py`는 터치패드에서 **세 손가락으로 드래그**(버튼을 누른 채 이동)할 수 있게 합니다.
