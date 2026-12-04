@@ -168,6 +168,57 @@ sudo ./ubuntu-look.sh --revert
 
 설치한 패키지와 Flatpak 앱은 그대로 남습니다. APT 소스가 돌아갔으니 `sudo apt-get update`를 실행하세요.
 
+## 추가 도구: macOS 트랙패드 가속
+
+`macos_touchpad_gnome.py`는 터치패드 포인터 가속을 macOS 기본 트랙패드 곡선(이동 속도 0.6875)으로 바꿉니다.
+`ubuntu-look.sh`와는 별개이며, 실행하지 않으면 아무것도 바뀌지 않습니다.
+GNOME 51 이상이 필요합니다 (libinput 사용자 지정 가속 곡선을 GNOME 51부터 지원).
+
+`sudo` 없이 **일반 사용자로** 실행하세요. 장치를 읽을 권한이 없을 때만 그 부분을 `sudo`로 실행하며 암호를 묻습니다.
+
+먼저 값을 확인합니다. 아무것도 변경하지 않습니다.
+
+```bash
+./macos_touchpad_gnome.py --dry-run
+```
+
+적용합니다.
+
+```bash
+./macos_touchpad_gnome.py
+```
+
+되돌립니다.
+
+```bash
+./macos_touchpad_gnome.py --reset
+```
+
+| 옵션 | 설명 |
+|---|---|
+| `--dry-run` | 해상도와 계산한 값, 적용할 `gsettings` 명령만 표시 |
+| `-y`, `--yes` | 확인 질문 없이 적용 |
+| `--reset` | GNOME 기본 가속으로 되돌림 |
+| `--device=/dev/input/eventN` | 터치패드를 직접 지정 (기본: 자동으로 찾은 첫 번째 터치패드) |
+| `--width-mm=길이` | 커널이 해상도를 보고하지 않을 때(0 또는 1) 자로 잰 터치패드 가로 길이(mm)로 해상도를 계산 |
+
+동작 방식:
+
+- udev가 터치패드로 분류한 장치(`ID_INPUT_TOUCHPAD=1`)를 찾고, 커널에서 X축 해상도(1mm당 단위 수)를 읽습니다.
+  멀티터치 축이 있으면 libinput처럼 그 축을 씁니다.
+- libinput의 사용자 지정 곡선은 장치 단위를 그대로 받으므로, 곡선 점 간격(step)을
+  `0.011 × 해상도`로 맞춥니다 (점 하나가 손가락 속도 11 mm/s).
+- `org.gnome.desktop.peripherals.touchpad`의 `custom-accel-config`와 `accel-profile 'custom'`을 설정합니다.
+- 해상도로 계산한 터치패드 가로 길이도 보여 줍니다. 실제 길이와 크게 다르면 해상도 값이 틀린 것이니
+  `--width-mm`를 쓰세요.
+
+제한:
+
+- libinput의 사용자 지정 프로파일은 두 손가락 스크롤 속도에도 영향을 줍니다. GNOME에는 스크롤 곡선을
+  따로 정하는 키가 없어서, 적용 후 스크롤이 너무 빠르거나 느리면 `--reset`으로 되돌리세요.
+- macOS 이동 속도 0.6875(기본값)의 곡선만 있습니다. 출력 값은 macOS 포인트를 GNOME 논리 픽셀로 본 것이라,
+  화면 배율에 따라 체감 속도가 조금 다를 수 있습니다.
+
 ## 알려진 제한
 
 - Debian의 Yaru 셸 테마는 GNOME 버전보다 늦게 따라오는 경우가 있습니다.
@@ -182,6 +233,9 @@ sudo ./ubuntu-look.sh --revert
 상업적 이용도 가능합니다. 저작권 표시도 남기지 않아도 됩니다.
 
 스크립트가 내려받는 Ubuntu 배경화면은 이 저장소에 포함되어 있지 않으며 각자의 라이선스(CC-BY-SA 등)를 따릅니다.
+
+`macos_touchpad_gnome.py`의 트랙패드 곡선 값은 [omarchy-mac](https://github.com/omacom/omarchy-mac)
+(MIT License, Copyright (c) David Heinemeier Hansson)에서 가져왔습니다.
 
 ## 상표
 
