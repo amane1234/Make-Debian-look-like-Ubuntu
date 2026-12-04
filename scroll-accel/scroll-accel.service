@@ -1,0 +1,9 @@
+[Unit]
+Description=macOS-style touchpad scroll acceleration
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/scroll_accel.py --gmax 4 --v0 30 --v1 400
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
