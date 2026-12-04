@@ -287,6 +287,35 @@ rm ~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome
   배율이 겹치지 않도록 이 기능은 `--reset`으로 끄고 GNOME 설정을 쓰세요.
 - Wayland Scroll Factor 같은 비슷한 도구와 함께 쓰면 배율이 겹칩니다.
 
+## 추가 도구: 세 손가락 드래그
+
+`three_finger_drag_gnome.py`는 터치패드에서 **세 손가락으로 드래그**(버튼을 누른 채 이동)할 수 있게 합니다.
+libinput 1.28 이상에 이 기능(3fg drag)이 있지만 GNOME(mutter)은 켜 주지 않아서, gnome-shell에만 작은 라이브러리를
+`LD_PRELOAD`로 로드해 터치패드가 추가될 때 `libinput_device_config_3fg_drag_set_enabled()`를 호출합니다.
+
+```bash
+./three_finger_drag_gnome.py --dry-run   # 하는 일만 보기
+./three_finger_drag_gnome.py             # 세 손가락 드래그 켜기 (다시 로그인하면 적용)
+./three_finger_drag_gnome.py --mode 4    # 네 손가락 드래그로 켜기
+./three_finger_drag_gnome.py --status
+./three_finger_drag_gnome.py --reset
+```
+
+**제스처 충돌**: 세 손가락 드래그를 켜면 libinput은 세 손가락 움직임을 포인터 이동으로만 보내므로,
+GNOME의 세 손가락 쓸기(작업 공간 전환·개요)는 오지 않습니다.
+
+| 모드 | 드래그 | GNOME 쓸기 |
+| --- | --- | --- |
+| `--mode 3` (기본) | 세 손가락 | 네 손가락 |
+| `--mode 4` | 네 손가락 | 세 손가락 (GNOME 기본 유지) |
+
+- 요구 사항: libinput 1.28 이상, 손가락 3개(`--mode 4`는 4개) 이상을 추적하는 터치패드, Wayland, C 컴파일러.
+  지원하지 않는 터치패드는 건드리지 않습니다.
+- `macos_touchpad_gnome.py`와 함께 써도 됩니다. 두 도구는 같은 드롭인 파일에 라이브러리를 함께 적습니다.
+- 로그인이 안 되면 TTY(Ctrl+Alt+F3)에서 `~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome.conf`를 지우세요.
+- 나중에 GNOME이 이 설정을 직접 지원하면 `--reset`으로 끄고 GNOME 설정을 쓰세요.
+- 주의: 리눅스 실기에서 아직 테스트하지 않았습니다.
+
 ## 알려진 제한
 
 - Debian의 Yaru 셸 테마는 GNOME 버전보다 늦게 따라오는 경우가 있습니다.

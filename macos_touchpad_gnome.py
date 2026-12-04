@@ -76,6 +76,8 @@ CONF_PATH = os.path.join(CONF_DIR, "gestures.conf")
 SHELL_UNIT = "org.gnome.Shell@wayland.service"
 DROPIN_DIR = os.path.join(CONFIG_HOME, "systemd", "user", SHELL_UNIT + ".d")
 DROPIN_PATH = os.path.join(DROPIN_DIR, "macos-touchpad-gnome.conf")
+# three_finger_drag_gnome.py 의 라이브러리. LD_PRELOAD 는 한 파일에 같이 적어야 둘 다 로드됩니다.
+TFD_LIB = os.path.join(HOME, ".local", "lib", "three-finger-drag-gnome", "libthree-finger-drag.so")
 WSF_ENV = os.path.join(CONFIG_HOME, "environment.d", "wayland-scroll-factor.conf")
 
 USER_KEYS = ("scroll_x", "scroll_y", "swipe", "pinch_zoom", "pinch_rotate")
@@ -546,7 +548,7 @@ def install_dropin():
     text = ("# macos_touchpad_gnome.py: 터치패드 스크롤·제스처 배율 라이브러리를 gnome-shell 에만 로드합니다.\n"
             "# 로그인이 안 되면 TTY(Ctrl+Alt+F3)에서 이 파일을 지우세요.\n"
             "[Service]\n"
-            f'Environment="LD_PRELOAD={LIB_PATH}"\n')
+            f'Environment="LD_PRELOAD={" ".join([LIB_PATH] + ([TFD_LIB] if os.path.exists(TFD_LIB) else []))}"\n')
     atomic_write(DROPIN_PATH, text)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
 
@@ -589,6 +591,8 @@ def cmd_reset():
         if os.path.exists(path):
             os.remove(path)
             removed = True
+    if os.path.exists(TFD_LIB):  # 세 손가락 드래그 라이브러리는 계속 로드되게 드롭인을 다시 만듦
+        atomic_write(DROPIN_PATH, "[Service]\n" f'Environment="LD_PRELOAD={TFD_LIB}"\n')
     for d in (DROPIN_DIR, CONF_DIR):
         try:
             os.rmdir(d)
