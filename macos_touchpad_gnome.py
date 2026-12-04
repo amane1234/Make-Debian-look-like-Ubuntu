@@ -101,6 +101,7 @@ SHIM_SOURCE = r'''/*
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <errno.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -124,6 +125,7 @@ static double scroll_x = 1, scroll_y = 1, swipe = 1, swipe_unaccel = 1,
               pinch_zoom = 1, pinch_rotate = 1;
 static struct timespec conf_mtime;
 static int conf_exists = -1;
+static locale_t c_locale;
 static double last_check = -10;
 
 static double clampf(double v, double lo, double hi)
@@ -133,6 +135,13 @@ static double clampf(double v, double lo, double hi)
 	return v < lo ? lo : v > hi ? hi : v;
 }
 
+/* gnome-shell calls setlocale(LC_ALL, ""), so plain strtod/sscanf would reject
+ * "0.5" in locales that use a decimal comma. Always parse with the C locale. */
+static double parse_double(const char *s, char **end)
+{
+	return c_locale ? strtod_l(s, end, c_locale) : strtod(s, end);
+}
+
 static void load_config(void)
 {
 	double sx = 1, sy = 1, sw = 1, swu = 1, pz = 1, pr = 1;
@@ -140,15 +149,20 @@ static void load_config(void)
 	if (fp) {
 		char line[256];
 		while (fgets(line, sizeof line, fp)) {
-			char key[64];
+			char key[64], *end;
+			int n = 0;
 			double v;
-			if (line[0] == '#' || sscanf(line, " %63[a-z_] = %lf", key, &v) != 2)
+			if (line[0] == '#' || sscanf(line, " %63[a-z_] =%n", key, &n) < 1 || n == 0)
+				continue;
+			v = parse_double(line + n, &end);
+			if (end == line + n)
 				continue;
 			if (!strcmp(key, "pinch_zoom")) {
 				pz = clampf(v, 0.1, 5.0);
 				continue;
 			}
-			v = clampf(v, 0.05, 20.0);
+			/* user range 0.05~20 times the custom-accel compensation can leave 0.05~20 */
+			v = clampf(v, 0.001, 1000.0);
 			if (!strcmp(key, "scroll_x")) sx = v;
 			else if (!strcmp(key, "scroll_y")) sy = v;
 			else if (!strcmp(key, "swipe")) sw = v;
@@ -228,6 +242,8 @@ __attribute__((constructor)) static void shim_init(void)
 
 	if (dladdr((void *)shim_init, &info) && info.dli_fname)
 		strip_preload(info.dli_fname);
+
+	c_locale = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
 
 	active = program_invocation_short_name &&
 		 strcmp(program_invocation_short_name, "gnome-shell") == 0;
@@ -383,6 +399,8 @@ def probe_with_sudo(path):
 # ---------- 터치패드 찾기 ----------
 
 def find_touchpads():
+    if not shutil.which("udevadm"):
+        sys.exit("udevadm 을 찾지 못했습니다. --device 로 터치패드를 직접 지정하세요.")
     pads = []
     for dev in sorted(glob.glob("/dev/input/event*"),
                       key=lambda p: int(p.rsplit("event", 1)[1])):
@@ -484,10 +502,17 @@ def effective_factors(user, comp):
 def atomic_write(path, text, mode=0o644):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-")
-    with os.fdopen(fd, "w") as f:
-        f.write(text)
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def write_gesture_config(user, eff, res, comp):
@@ -495,7 +520,7 @@ def write_gesture_config(user, eff, res, comp):
             "# (스크립트를 다시 실행하면 '# user' 줄의 값으로 다시 계산해 덮어씁니다)\n"
             "# user " + " ".join(f"{k}={user[k]:g}" for k in USER_KEYS) + "\n"
             f"# resolution={res:g} compensation={comp:.4f}\n"
-            + "".join(f"{k}={v:.4f}\n" for k, v in eff.items()))
+            + "".join(f"{k}={v:.6g}\n" for k, v in eff.items()))
     atomic_write(CONF_PATH, text)
 
 
@@ -704,7 +729,7 @@ def main():
     ap.add_argument("--reset", action="store_true", help="가속 곡선과 스크롤·제스처 배율을 모두 되돌림")
     ap.add_argument("--status", action="store_true", help="현재 상태 표시")
     ap.add_argument("--device", help="터치패드 장치 경로 (예: /dev/input/event7)")
-    ap.add_argument("--width-mm", type=float, help="해상도가 0일 때 쓸 터치패드 가로 길이(mm)")
+    ap.add_argument("--width-mm", type=positive, help="해상도가 0일 때 쓸 터치패드 가로 길이(mm)")
     ap.add_argument("--no-accel", action="store_true", help="포인터 가속 곡선은 건드리지 않음")
     ap.add_argument("-i", "--interactive", action="store_true",
                     help="값을 하나씩 물어보며 설정 (옵션 없이 실행하면 기본으로 이 모드)")
@@ -793,7 +818,7 @@ def main():
             print(f"라이브러리 빌드: {LIB_PATH}")
             print(f"설정 파일: {CONF_PATH}")
             for k, v in eff.items():
-                print(f"  {k}={v:.4f}")
+                print(f"  {k}={v:.6g}")
             print(f"gnome-shell 드롭인: {DROPIN_PATH}")
         return
 
