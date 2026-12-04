@@ -339,6 +339,42 @@ sudo apt install gcc libinput-dev pkg-config
   그 뒤에 `macos_touchpad_gnome.py`를 다시 실행했다면 이 스크립트도 다시 실행하세요.
 - 리눅스 실기에서 아직 테스트하지 않았습니다.
 
+## 추가 도구: 최대 절전과 suspend-then-hibernate (btrfs)
+
+`setup-hibernate.sh`는 btrfs를 쓰는 Debian(sid)에서 최대 절전(hibernation)을 켜고, 절전 후 일정 시간이 지나면 최대 절전으로 넘어가게 합니다.
+
+```bash
+./setup-hibernate.sh --dry-run     # 하는 일만 보기
+./setup-hibernate.sh               # 적용 (확인을 물음), 이후 재부팅
+./setup-hibernate.sh --swap-size 24G --sleep-after 20min --hibernate-after 2h
+./setup-hibernate.sh --status
+./setup-hibernate.sh --revert
+```
+
+기본 동작:
+
+| 상황 | 동작 |
+| --- | --- |
+| 노트북 덮개를 덮음 | 바로 suspend-then-hibernate |
+| 화면이 꺼진(세션 유휴) 채 30분 (`--sleep-after`) | suspend-then-hibernate |
+| 절전 상태로 1시간 (`--hibernate-after`) | 깨어나 hibernate |
+
+하는 일:
+
+1. `/swap` btrfs 서브볼륨을 만들고 `btrfs filesystem mkswapfile`로 swapfile을 만듭니다 (NoCOW, 무압축, 스냅샷에서 제외). 기본 크기는 RAM 크기이고 `/etc/fstab`에 등록합니다.
+2. `btrfs inspect-internal map-swapfile -r`로 `resume_offset`을 구해 GRUB 드롭인(`/etc/default/grub.d/99-hibernate-resume.cfg`)에 `resume=UUID=... resume_offset=...`을 넣고 `update-grub`을 실행합니다.
+   `/etc/initramfs-tools/conf.d/resume`에는 `RESUME=UUID=...`를 쓰고 `update-initramfs`를 실행합니다.
+3. `/etc/systemd/logind.conf.d/50-hibernate.conf`(덮개, `IdleAction`)와 `/etc/systemd/sleep.conf.d/50-hibernate.conf`(`HibernateDelaySec`)를 만듭니다.
+4. GNOME이면 gnome-settings-daemon의 자체 유휴 절전(`sleep-inactive-*-type`)을 `nothing`으로 바꿔 logind 설정과 겹치지 않게 합니다. 원래 값은 `--revert` 때 복원합니다 (`--no-gnome`으로 건너뜀).
+
+주의:
+
+- logind의 `IdleAction`은 GNOME이 화면을 끈 시점(`idle-delay`, 기본 5분)부터 센다고 보면 됩니다. 마지막 입력 후 약 35분에 절전합니다.
+- Secure Boot로 커널 lockdown이 켜져 있으면 최대 절전이 막힙니다. 스크립트가 경고합니다.
+- 여러 장치로 된 btrfs는 swapfile 최대 절전을 지원하지 않습니다. 암호화(LUKS)를 쓰면 initramfs에서 복호화한 뒤 resume하는지 확인하세요.
+- GRUB과 initramfs-tools 기준입니다. 다른 부트로더는 출력된 `resume=` 매개변수를 직접 추가하세요.
+- 적용 후 `sudo systemctl hibernate`로 실제로 꺼졌다가 복원되는지 먼저 확인하세요. 리눅스 실기에서 아직 테스트하지 않았습니다.
+
 ## 알려진 제한
 
 - Debian의 Yaru 셸 테마는 GNOME 버전보다 늦게 따라오는 경우가 있습니다.
