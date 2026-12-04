@@ -168,11 +168,15 @@ sudo ./ubuntu-look.sh --revert
 
 설치한 패키지와 Flatpak 앱은 그대로 남습니다. APT 소스가 돌아갔으니 `sudo apt-get update`를 실행하세요.
 
-## 추가 도구: macOS 트랙패드 가속
+## 추가 도구: macOS 트랙패드 가속과 스크롤·제스처 속도
 
-`macos_touchpad_gnome.py`는 터치패드 포인터 가속을 macOS 기본 트랙패드 곡선(이동 속도 0.6875)으로 바꿉니다.
-`ubuntu-look.sh`와는 별개이며, 실행하지 않으면 아무것도 바뀌지 않습니다.
-GNOME 51 이상이 필요합니다 (libinput 사용자 지정 가속 곡선을 GNOME 51부터 지원).
+`macos_touchpad_gnome.py`는 터치패드에 두 가지를 적용합니다. `ubuntu-look.sh`와는 별개이며, 실행하지 않으면 아무것도 바뀌지 않습니다.
+
+- **포인터 가속**: macOS 기본 트랙패드 곡선(이동 속도 0.6875). GNOME 설정으로 바로 반영됩니다.
+- **스크롤·제스처 배율 (선택)**: 두 손가락 가로·세로 스크롤, 세 손가락 이상 쓸기(작업 공간 전환·개요),
+  핀치 확대·축소, 핀치 회전의 속도. 배율은 모두 **GNOME 기본 상태를 1.0**으로 한 값입니다.
+
+요구 사항: GNOME 51 이상 (Wayland). 스크롤·제스처 배율을 쓰려면 C 컴파일러도 필요합니다 (`sudo apt install gcc`).
 
 `sudo` 없이 **일반 사용자로** 실행하세요. 장치를 읽을 권한이 없을 때만 그 부분을 `sudo`로 실행하며 암호를 묻습니다.
 
@@ -182,13 +186,26 @@ GNOME 51 이상이 필요합니다 (libinput 사용자 지정 가속 곡선을 G
 ./macos_touchpad_gnome.py --dry-run
 ```
 
-적용합니다.
+포인터 가속만 적용합니다.
 
 ```bash
 ./macos_touchpad_gnome.py
 ```
 
-되돌립니다.
+포인터 가속과 함께 스크롤·제스처 배율을 정합니다. 처음 한 번은 **로그아웃했다가 다시 로그인**해야 적용되고,
+그다음부터는 배율을 바꾸면 바로 반영됩니다.
+
+```bash
+./macos_touchpad_gnome.py --scroll-y 0.6 --scroll-x 1.2 --pinch-zoom 1.5
+```
+
+현재 상태를 봅니다.
+
+```bash
+./macos_touchpad_gnome.py --status
+```
+
+모두 되돌립니다.
 
 ```bash
 ./macos_touchpad_gnome.py --reset
@@ -196,28 +213,62 @@ GNOME 51 이상이 필요합니다 (libinput 사용자 지정 가속 곡선을 G
 
 | 옵션 | 설명 |
 |---|---|
-| `--dry-run` | 해상도와 계산한 값, 적용할 `gsettings` 명령만 표시 |
+| `--dry-run` | 해상도와 계산한 값, 적용할 내용만 표시 |
 | `-y`, `--yes` | 확인 질문 없이 적용 |
-| `--reset` | GNOME 기본 가속으로 되돌림 |
+| `--status` | 포인터 가속, 배율, gnome-shell에 라이브러리가 로드됐는지 표시 |
+| `--reset` | 포인터 가속을 GNOME 기본으로 되돌리고 스크롤·제스처 배율 라이브러리를 제거 |
+| `--no-accel` | 포인터 가속 곡선은 건드리지 않음 (스크롤·제스처 배율만 바꿀 때) |
+| `--gestures` | 스크롤·제스처 배율을 모두 1.0으로 설치 (포인터 가속을 바꿔도 GNOME 기본 속도 유지) |
+| `--scroll=배율` | 두 손가락 스크롤 (가로·세로 모두). 0.05~20 |
+| `--scroll-x=배율`, `--scroll-y=배율` | 가로 / 세로 스크롤만. 0.05~20 |
+| `--swipe=배율` | 세 손가락 이상 쓸기. 0.05~20 |
+| `--pinch-zoom=배율` | 핀치 확대·축소 민감도. 0.1~5 |
+| `--pinch-rotate=배율` | 핀치 회전 민감도. 0.05~20 |
 | `--device=/dev/input/eventN` | 터치패드를 직접 지정 (기본: 자동으로 찾은 첫 번째 터치패드) |
 | `--width-mm=길이` | 커널이 해상도를 보고하지 않을 때(0 또는 1) 자로 잰 터치패드 가로 길이(mm)로 해상도를 계산 |
 
+배율 옵션을 한 번 쓴 뒤에는 저장된 값이 유지되므로, 바꿀 항목만 다시 주면 됩니다.
+
 동작 방식:
 
-- udev가 터치패드로 분류한 장치(`ID_INPUT_TOUCHPAD=1`)를 찾고, 커널에서 X축 해상도(1mm당 단위 수)를 읽습니다.
-  멀티터치 축이 있으면 libinput처럼 그 축을 씁니다.
-- libinput의 사용자 지정 곡선은 장치 단위를 그대로 받으므로, 곡선 점 간격(step)을
-  `0.011 × 해상도`로 맞춥니다 (점 하나가 손가락 속도 11 mm/s).
-- `org.gnome.desktop.peripherals.touchpad`의 `custom-accel-config`와 `accel-profile 'custom'`을 설정합니다.
-- 해상도로 계산한 터치패드 가로 길이도 보여 줍니다. 실제 길이와 크게 다르면 해상도 값이 틀린 것이니
-  `--width-mm`를 쓰세요.
+- **포인터 가속**: udev가 터치패드로 분류한 장치(`ID_INPUT_TOUCHPAD=1`)를 찾고, 커널에서 X축 해상도(1mm당 단위 수)를 읽습니다.
+  멀티터치 축이 있으면 libinput처럼 그 축을 씁니다. libinput의 사용자 지정 곡선은 장치 단위를 그대로 받으므로
+  곡선 점 간격(step)을 `0.011 × 해상도`로 맞춥니다 (점 하나가 손가락 속도 11 mm/s).
+  `org.gnome.desktop.peripherals.touchpad`의 `custom-accel-config`와 `accel-profile 'custom'`을 설정합니다.
+  해상도로 계산한 터치패드 가로 길이도 보여 줍니다. 실제 길이와 크게 다르면 `--width-mm`를 쓰세요.
+- **스크롤·제스처 배율**: GNOME 51의 mutter에는 터치패드 스크롤 속도 설정이 없습니다
+  (`scroll-speed` 키는 스키마에만 있고 mutter가 읽지 않습니다). 그래서 작은 라이브러리를 빌드해
+  사용자 계정의 gnome-shell에만 `LD_PRELOAD`로 로드하고, mutter가 libinput에서 읽는 값에 배율을 곱합니다.
+  - 라이브러리: `~/.local/lib/macos-touchpad-gnome/libmacos-touchpad-gestures.so`
+  - 배율 파일: `~/.config/macos-touchpad-gnome/gestures.conf` (바꾸면 1초 안에 반영)
+  - gnome-shell 드롭인: `~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome.conf`
+  - gnome-shell이 아닌 프로그램에서는 아무것도 하지 않고, gnome-shell이 실행하는 앱에는 물려주지 않습니다.
+  - 마우스 휠, 트랙포인트 스크롤, 포인터 이동은 건드리지 않습니다.
+
+포인터 가속과 제스처의 관계 (mutter 51 · libinput · gnome-shell 소스 기준):
+
+- libinput의 사용자 지정 프로파일(GNOME의 `custom`)은 두 손가락 스크롤과 "가속 없는" 이동 값을
+  해상도 그대로(1mm당 해상도만큼) 보냅니다. GNOME 기본(adaptive)은 1mm당 약 10.5로 맞춥니다.
+  그래서 `custom`을 쓰면 **두 손가락 스크롤**과 **세 손가락 이상 쓸기**(gnome-shell은 가속 없는 값을 씀)가
+  GNOME 기본의 `해상도 ÷ 10.5`배 속도가 됩니다. 스크롤·제스처 배율을 설치하면 이 차이를 자동으로 보정하므로,
+  1.0이 언제나 GNOME 기본 속도입니다.
+- **핀치 확대·축소와 회전**은 손가락 사이 거리와 각도로 계산되어 가속 프로파일의 영향을 받지 않습니다.
+- 앱에 전달되는 쓸기·핀치의 이동 값은 포인터 가속 곡선(macOS 곡선)을 따릅니다.
+
+로그인이 안 되면 (라이브러리 문제로 gnome-shell이 시작되지 않을 때):
+Ctrl+Alt+F3으로 TTY에 로그인해 드롭인 파일을 지우고 다시 로그인하세요.
+
+```bash
+rm ~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome.conf
+```
 
 제한:
 
-- libinput의 사용자 지정 프로파일은 두 손가락 스크롤 속도에도 영향을 줍니다. GNOME에는 스크롤 곡선을
-  따로 정하는 키가 없어서, 적용 후 스크롤이 너무 빠르거나 느리면 `--reset`으로 되돌리세요.
-- macOS 이동 속도 0.6875(기본값)의 곡선만 있습니다. 출력 값은 macOS 포인트를 GNOME 논리 픽셀로 본 것이라,
+- 포인터 가속은 macOS 이동 속도 0.6875(기본값)의 곡선만 있습니다. 출력 값은 macOS 포인트를 GNOME 논리 픽셀로 본 것이라,
   화면 배율에 따라 체감 속도가 조금 다를 수 있습니다.
+- 스크롤·제스처 배율은 mutter 내부 동작에 기대는 우회 방법입니다. 나중에 GNOME이 `scroll-speed`를 지원하면
+  배율이 겹치지 않도록 이 기능은 `--reset`으로 끄고 GNOME 설정을 쓰세요.
+- Wayland Scroll Factor 같은 비슷한 도구와 함께 쓰면 배율이 겹칩니다.
 
 ## 알려진 제한
 
