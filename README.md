@@ -316,29 +316,6 @@ GNOME의 세 손가락 쓸기(작업 공간 전환·개요)는 오지 않습니�
 - 나중에 GNOME이 이 설정을 직접 지원하면 `--reset`으로 끄고 GNOME 설정을 쓰세요.
 - 주의: 리눅스 실기에서 아직 테스트하지 않았습니다.
 
-### 다른 방법: enable-3fg-drag shim (sudo)
-
-`enable_3fg_drag_gnome.sh`는 [joaodriessen/enable-3fg-drag](https://github.com/joaodriessen/enable-3fg-drag)(MIT)의
-shim을 그대로 쓰는 방법입니다. 소스는 `enable-3fg-drag/`에 수정 없이 복사해 두었습니다.
-하는 일은 `three_finger_drag_gnome.py`와 같지만(터치패드가 추가될 때 libinput 3fg drag를 켬), 설치 방식이 다릅니다.
-
-```bash
-sudo apt install gcc libinput-dev pkg-config
-./enable_3fg_drag_gnome.sh                  # gnome-shell에만 로드 (systemd 사용자 드롭인)
-./enable_3fg_drag_gnome.sh --method global  # /etc/ld.so.preload (모든 libinput 컴포지터)
-./enable_3fg_drag_gnome.sh --status
-./enable_3fg_drag_gnome.sh --uninstall
-```
-
-- 라이브러리를 `/usr/lib`에 setuid(4755)로 설치하고 드롭인에는 soname만 적습니다.
-  gnome-shell에 파일 권한(capability)이 있으면 로더가 경로로 지정한 `LD_PRELOAD`를 무시하기 때문입니다.
-  `three_finger_drag_gnome.py`를 설치했는데 동작하지 않으면 이 방법을 쓰세요.
-- 세 손가락 드래그만 지원합니다 (4손가락 모드 없음). 설치 후 gnome-shell 로그에 `[enable-3fg-drag] enabled ...`가 남습니다.
-- 두 방법을 함께 쓰지 마세요. 하나를 쓰려면 다른 쪽을 `--reset`/`--uninstall`로 먼저 지우세요.
-- `macos_touchpad_gnome.py`를 먼저 설치한 뒤 이 스크립트를 실행하면 두 라이브러리가 함께 로드됩니다.
-  그 뒤에 `macos_touchpad_gnome.py`를 다시 실행했다면 이 스크립트도 다시 실행하세요.
-- 리눅스 실기에서 아직 테스트하지 않았습니다.
-
 ## 추가 도구: 최대 절전과 suspend-then-hibernate (btrfs)
 
 `setup-hibernate.sh`는 btrfs를 쓰는 Debian(sid)에서 최대 절전(hibernation)을 켜고, 절전 후 일정 시간이 지나면 최대 절전으로 넘어가게 합니다.
