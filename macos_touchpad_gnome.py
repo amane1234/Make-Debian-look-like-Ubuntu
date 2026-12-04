@@ -13,7 +13,8 @@
   처음 설치한 뒤에는 다시 로그인해야 하고, 그다음부터 배율 변경은 1초 안에 반영됩니다.
 
 사용법 (sudo 없이 일반 사용자로 실행하세요. 장치를 읽을 때만 sudo 암호를 묻습니다):
-  ./macos_touchpad_gnome.py                       # 가속 곡선만 적용 (확인 후)
+  ./macos_touchpad_gnome.py                       # 하나씩 물어보며 설정 (대화형)
+  ./macos_touchpad_gnome.py -y                    # 묻지 않고 가속 곡선만 적용
   ./macos_touchpad_gnome.py --scroll 0.5          # + 스크롤을 GNOME 기본의 절반 속도로
   ./macos_touchpad_gnome.py --scroll-y 0.6 --scroll-x 1.2 --pinch-zoom 1.5
   ./macos_touchpad_gnome.py --gestures            # + 스크롤·제스처를 GNOME 기본 속도로 유지
@@ -589,14 +590,100 @@ def cmd_status():
     if user is None:
         print("스크롤·제스처 배율: 설치 안 됨")
         return
-    print("스크롤·제스처 배율 (GNOME 기본 = 1.0): "
-          + ", ".join(f"{k} {user[k]:g}" for k in USER_KEYS))
+    print_factors("스크롤·제스처 배율 (GNOME 기본 = 1.0):", user)
     print(f"  설정 파일: {CONF_PATH}")
     print(f"  드롭인: {'있음' if os.path.exists(DROPIN_PATH) else '없음'}, "
           f"라이브러리: {'있음' if os.path.exists(LIB_PATH) else '없음'}")
     loaded = shell_has_shim()
     print("  gnome-shell 로드: " + {True: "됨", False: "안 됨 (다시 로그인하면 로드됩니다)",
                                     None: "확인 못 함 (실행 중인 gnome-shell 을 찾지 못함)"}[loaded])
+
+
+def gesture_prechecks():
+    if os.environ.get("XDG_SESSION_TYPE", "wayland") != "wayland":
+        sys.exit("스크롤·제스처 배율은 Wayland 세션에서만 쓸 수 있습니다.")
+    if not systemd_unit_ok():
+        sys.exit(f"{SHELL_UNIT} 를 찾지 못했습니다. 이 환경에서는 스크롤·제스처 배율을 쓸 수 없습니다.")
+    if not (shutil.which("cc") or shutil.which("gcc")):
+        sys.exit("라이브러리를 빌드할 C 컴파일러가 없습니다: sudo apt install gcc")
+    if os.path.exists(WSF_ENV):
+        print("주의: Wayland Scroll Factor 가 켜져 있습니다. 둘 다 쓰면 배율이 겹치니 하나만 쓰세요.")
+
+
+# ---------- 대화형 입력 ----------
+
+ORDER = ("scroll_y", "scroll_x", "swipe", "pinch_zoom", "pinch_rotate")
+LABELS = {"scroll_y": "세로 스크롤", "scroll_x": "가로 스크롤", "swipe": "세 손가락 쓸기",
+          "pinch_zoom": "핀치 확대·축소", "pinch_rotate": "핀치 회전"}
+
+
+def ask(prompt):
+    try:
+        return input(prompt).strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        sys.exit("취소했습니다.")
+
+
+def ask_yes_no(question, default):
+    hint = "[Y/n]" if default else "[y/N]"
+    while True:
+        answer = ask(f"{question} {hint} ").lower()
+        if not answer:
+            return default
+        if answer in ("y", "yes", "ㅛ", "예", "네"):
+            return True
+        if answer in ("n", "no", "ㅜ", "아니오", "아니요"):
+            return False
+        print("  y 또는 n 으로 답해 주세요.")
+
+
+def ask_factor(key, current):
+    lo, hi = RANGES[key]
+    while True:
+        answer = ask(f"  {LABELS[key]} [{lo:g}~{hi:g}, 지금 {current:g}]: ")
+        if not answer:
+            return current
+        try:
+            value = float(answer)
+        except ValueError:
+            print("  숫자를 입력해 주세요.")
+            continue
+        if lo <= value <= hi:
+            return value
+        print(f"  {lo:g}~{hi:g} 사이로 입력해 주세요.")
+
+
+def print_factors(title, user):
+    print(title)
+    for k in ORDER:
+        print(f"  {LABELS[k]}: {user[k]:g}")
+
+
+def interactive_choices(saved, current_profile):
+    """(포인터 가속을 바꿀지, 스크롤·제스처 배율을 쓸지, 사용자 배율) 을 물어서 돌려줍니다."""
+    print()
+    already = current_profile == "'custom'"
+    accel = ask_yes_no("포인터 가속을 macOS 트랙패드 곡선으로 "
+                       + ("다시 적용할까요?" if already else "바꿀까요?"), True)
+
+    user = {k: (saved or {}).get(k, 1.0) for k in USER_KEYS}
+    if saved is not None:
+        print()
+        print_factors("지금 스크롤·제스처 배율 (GNOME 기본 = 1.0):", user)
+        if not ask_yes_no("스크롤·제스처 속도를 바꿀까요?", False):
+            return accel, True, user
+    else:
+        print("\n스크롤·제스처 속도 조절은 gnome-shell 에 작은 라이브러리를 로드합니다"
+              " (사용자 계정에만, 처음 한 번은 다시 로그인 필요).")
+        if not ask_yes_no("스크롤·제스처 속도를 조절할까요?", False):
+            return accel, False, user
+
+    print("\n배율을 입력하세요. 1.0 = GNOME 기본 속도, 작으면 느리고 크면 빠릅니다. Enter = 지금 값 유지")
+    print("(스크롤은 두 손가락, 세 손가락 쓸기는 작업 공간 전환·개요 제스처)")
+    for key in ORDER:
+        user[key] = ask_factor(key, user[key])
+    return accel, True, user
 
 
 def positive(v):
@@ -619,6 +706,8 @@ def main():
     ap.add_argument("--device", help="터치패드 장치 경로 (예: /dev/input/event7)")
     ap.add_argument("--width-mm", type=float, help="해상도가 0일 때 쓸 터치패드 가로 길이(mm)")
     ap.add_argument("--no-accel", action="store_true", help="포인터 가속 곡선은 건드리지 않음")
+    ap.add_argument("-i", "--interactive", action="store_true",
+                    help="값을 하나씩 물어보며 설정 (옵션 없이 실행하면 기본으로 이 모드)")
     g = ap.add_argument_group("스크롤·제스처 배율 (GNOME 기본 = 1.0, 하나라도 주면 라이브러리 설치)")
     g.add_argument("--gestures", action="store_true", help="배율을 모두 1.0 으로 설치 (GNOME 기본 속도 유지)")
     g.add_argument("--scroll", type=positive, help="두 손가락 스크롤 (가로·세로 모두)")
@@ -650,25 +739,32 @@ def main():
     flags = {"scroll_x": a.scroll_x if a.scroll_x is not None else a.scroll,
              "scroll_y": a.scroll_y if a.scroll_y is not None else a.scroll,
              "swipe": a.swipe, "pinch_zoom": a.pinch_zoom, "pinch_rotate": a.pinch_rotate}
-    want_gestures = a.gestures or saved is not None or any(v is not None for v in flags.values())
-    user = {k: (flags[k] if flags[k] is not None else (saved or {}).get(k, 1.0)) for k in USER_KEYS}
-    for k, (lo, hi) in RANGES.items():
-        if not lo <= user[k] <= hi:
-            sys.exit(f"{k} 값 {user[k]:g} 는 {lo}~{hi} 범위여야 합니다.")
-
-    if want_gestures:
-        if os.environ.get("XDG_SESSION_TYPE", "wayland") != "wayland":
-            sys.exit("스크롤·제스처 배율은 Wayland 세션에서만 쓸 수 있습니다.")
-        if not systemd_unit_ok():
-            sys.exit(f"{SHELL_UNIT} 를 찾지 못했습니다. 이 환경에서는 스크롤·제스처 배율을 쓸 수 없습니다.")
-        if not (shutil.which("cc") or shutil.which("gcc")):
-            sys.exit("라이브러리를 빌드할 C 컴파일러가 없습니다: sudo apt install gcc")
-        if os.path.exists(WSF_ENV):
-            print("주의: Wayland Scroll Factor 가 켜져 있습니다. 둘 다 쓰면 배율이 겹치니 하나만 쓰세요.")
-
-    res = touchpad_resolution(a)
-    step = MM_PER_MS_PER_POINT * res
+    any_option = a.gestures or a.no_accel or any(v is not None for v in flags.values())
+    interactive = a.interactive or (not any_option and not a.yes and not a.dry_run
+                                    and sys.stdin.isatty())
     current_profile = gsettings("get", SCHEMA, "accel-profile", check=False).stdout.strip()
+
+    if interactive:
+        res = touchpad_resolution(a)
+        accel, want_gestures, user = interactive_choices(saved, current_profile)
+        a.no_accel = not accel
+        if want_gestures:
+            gesture_prechecks()
+    else:
+        want_gestures = a.gestures or saved is not None or any(v is not None for v in flags.values())
+        user = {k: (flags[k] if flags[k] is not None else (saved or {}).get(k, 1.0)) for k in USER_KEYS}
+        for k, (lo, hi) in RANGES.items():
+            if not lo <= user[k] <= hi:
+                sys.exit(f"{k} 값 {user[k]:g} 는 {lo}~{hi} 범위여야 합니다.")
+        if want_gestures:
+            gesture_prechecks()
+        res = touchpad_resolution(a)
+
+    if a.no_accel and not want_gestures:
+        print("\n바꿀 것이 없습니다.")
+        return
+
+    step = MM_PER_MS_PER_POINT * res
     custom = (not a.no_accel) or current_profile == "'custom'"
     comp = ADAPTIVE_UNITS_PER_MM / res if custom else 1.0
 
@@ -679,13 +775,13 @@ def main():
         print(f"포인터 가속: macOS 곡선, step = 0.011 x {res:g} = {step:.4f}")
     if want_gestures:
         eff = effective_factors(user, comp)
-        print("스크롤·제스처 배율 (GNOME 기본 = 1.0): "
-              + ", ".join(f"{k} {user[k]:g}" for k in USER_KEYS))
+        print_factors("스크롤·제스처 배율 (GNOME 기본 = 1.0):", user)
         if custom:
             print(f"  custom 가속 보정 {comp:.3f} 을 곱해 libinput 값에 적용합니다.")
     elif custom and abs(comp - 1) > 0.15:
         print(f"참고: custom 가속을 쓰면 두 손가락 스크롤과 세 손가락 쓸기가 GNOME 기본의 약 "
-              f"{1 / comp:.1f}배 속도가 됩니다.\n      원래 속도를 유지하려면 --gestures 를 붙이세요.")
+              f"{1 / comp:.1f}배 속도가 됩니다.\n      원래 속도를 유지하려면 스크롤·제스처 조절을 켜세요"
+              " (--gestures).")
 
     value = gvariant(step)
     if a.dry_run:
@@ -706,7 +802,7 @@ def main():
         print("로그인이 안 되면 TTY(Ctrl+Alt+F3)에서 아래 파일을 지우면 복구됩니다:")
         print(f"  {DROPIN_PATH}")
     if not a.yes:
-        if input("\n적용할까요? [y/N] ").strip().lower() not in ("y", "yes"):
+        if not ask_yes_no("\n적용할까요?", False):
             print("취소했습니다.")
             return
 
