@@ -297,7 +297,7 @@ Wayland(libinput)에는 스크롤 가속이 없어서, 실제 터치패드를 gr
 | --- | --- |
 | `scroll-accel/scroll_accel.py` | 가속 데몬 본체 |
 | `scroll-accel/scroll-accel.service` | systemd 서비스 예시 |
-| `scroll-accel/test_transform.py` | 변환 로직 테스트 |
+| `scroll-accel/test_transform.py` | 변환 로직 테스트 (`python3 scroll-accel/test_transform.py`) |
 
 ### 설치와 사용
 
@@ -330,6 +330,7 @@ sudo systemctl enable --now scroll-accel.service
 | --- | --- | --- |
 | `--device` | 자동 감지 | `/dev/input/eventN` 직접 지정 |
 | `--list` | | 입력 장치를 나열하고 종료 |
+| `--wait` | 0 | 터치패드가 나타날 때까지 최대 N초 기다림 (부팅 직후용, 서비스는 30 사용) |
 | `--base` | 1.0 | 느리게 움직일 때의 배율 |
 | `--gmax` | 4.0 | 최대 배율 |
 | `--v0` | 30 | 가속이 시작되는 속도 (mm/s) |
@@ -344,6 +345,9 @@ sudo systemctl enable --now scroll-accel.service
 ### 주의
 
 - 가상 터치패드의 좌표 범위를 넓히기 때문에 libinput의 **가장자리 팜 거부가 꺼집니다**.
+- 터치스크린은 자동 감지에서 제외됩니다. 터치패드가 여러 개면 첫 번째만 쓰니 `--device`로 지정하세요.
+- 입력 이벤트가 유실되면(`SYN_DROPPED`) 가상 패드의 모든 접촉을 한 번 뗀 것으로 처리해 좌표가 튀지 않게 합니다.
+- 서비스는 터치패드가 없거나 사라지면 2초 간격으로 계속 다시 시작합니다. 문제가 있으면 `journalctl -u scroll-accel`을 보세요.
 - 가상 장치 이름은 원래 이름 뒤에 `(accel)`이 붙습니다. 실제 장치는 grab되어 이 데몬이 켜져 있는 동안 직접 쓸 수 없습니다.
 - `macos_touchpad_gnome.py`의 스크롤 배율과 함께 쓰면 배율이 겹칩니다. 둘 중 하나만 쓰세요.
 - 리눅스 실기에서 아직 테스트하지 않았습니다.

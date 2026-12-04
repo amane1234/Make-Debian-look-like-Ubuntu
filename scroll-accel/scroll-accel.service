@@ -1,9 +1,13 @@
 [Unit]
 Description=macOS-style touchpad scroll acceleration
+# the service may start before the touchpad is probed; never give up restarting
+StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/bin/python3 /usr/local/bin/scroll_accel.py --gmax 4 --v0 30 --v1 400
+ExecStartPre=-/sbin/modprobe uinput
+ExecStart=/usr/bin/python3 /usr/local/bin/scroll_accel.py --wait 30 --gmax 4 --v0 30 --v1 400
 Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
