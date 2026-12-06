@@ -406,6 +406,121 @@ GNOME의 세 손가락 쓸기(작업 공간 전환·개요)는 오지 않습니�
 - 나중에 GNOME이 이 설정을 직접 지원하면 `--reset`으로 끄고 GNOME 설정을 쓰세요.
 - 주의: 리눅스 실기에서 아직 테스트하지 않았습니다.
 
+### 세 손가락 드래그 (고급): 드래그가 쓸기로 오인될 때
+
+`three_finger_drag_gnome.py`로 세 손가락 드래그를 켰는데 **창 제목 표시줄을 잡고 보통 속도로 움직이면 드래그가 끊기거나 작업 공간이 전환되는** 경우의 해결 방법입니다.
+[rawneo/3-finger-drag](https://github.com/rawneo/3-finger-drag)의 방식을 Debian sid(GNOME 51, libinput 1.32.0)에서 적용해 확인한 내용입니다.
+
+#### 왜 이런 일이 생기나
+
+1. libinput에는 세 손가락 드래그가 있지만 mutter가 켜 주지 않습니다. (`three_finger_drag_gnome.py`가 해결하는 부분)
+2. libinput은 세 손가락이 닿고 80 ms 뒤에 얼마나 움직였는지 보고 **드래그인지 쓸기인지** 추측합니다. 5 mm(`DRAG_3FG_OR_SWIPE_MOVE_THRESHOLD`) 이상 움직이면 쓸기로 판단하므로, 보통 속도로 제목 표시줄을 잡으면 쓸기로 오인됩니다.
+3. gnome-shell은 세 손가락 이상의 쓸기를 모두 작업 공간 전환에 사용하므로, 쓸기로 오인되면 드래그가 가로채집니다.
+
+#### 해결: 3개를 모두 적용
+
+| 구성 요소 | 하는 일 |
+|---|---|
+| shim (`LD_PRELOAD`) | gnome-shell에서 libinput의 세 손가락 드래그를 켭니다 |
+| 패치한 libinput (개인 복사본) | 임계값을 크게 올려 **세 손가락은 항상 드래그**로 처리합니다. 시스템 libinput은 건드리지 않습니다 |
+| GNOME 확장 | 4손가락 미만 쓸기를 gnome-shell의 제스처 처리 전에 버립니다. 네 손가락 쓸기는 그대로 작업 공간을 전환합니다 |
+
+#### 설치 (Debian sid)
+
+```bash
+git clone https://github.com/rawneo/3-finger-drag.git
+cd 3-finger-drag
+
+# 1) 빌드 도구. 소스를 받으려면 deb-src가 필요합니다 (/etc/apt/sources.list 또는 sources.list.d)
+sudo apt install build-essential libinput-dev meson ninja-build
+
+# 2) shim
+mkdir -p ~/.local/lib
+gcc -shared -fPIC -O2 -o ~/.local/lib/3fgdrag.so shim/3fgdrag.c -ldl
+
+# 3) 패치한 libinput (버전은 시스템 libinput과 같아야 합니다)
+mkdir -p ~/src-libinput && cd ~/src-libinput && apt-get source libinput
+cd libinput-*/
+# 패치가 맞지 않으면 아래 줄을 직접 고칩니다 (#define 한 줄)
+#   DRAG_3FG_OR_SWIPE_MOVE_THRESHOLD 5  ->  1000000
+sed -i 's/^#define DRAG_3FG_OR_SWIPE_MOVE_THRESHOLD .*/#define DRAG_3FG_OR_SWIPE_MOVE_THRESHOLD 1000000/' src/evdev-mt-touchpad-gestures.c
+meson setup build --prefix=$HOME/.local/lib/libinput-3fg \
+  -Dtests=false -Ddocumentation=false -Ddebug-gui=false -Dbuildtype=release
+ninja -C build && ninja -C build install
+cd -
+
+# 4) 확장. GNOME 51이면 metadata.json의 shell-version에 "51"을 추가해야 로드됩니다
+cp -r extension/threefingerdrag@local ~/.local/share/gnome-shell/extensions/
+sed -i 's/"50"/"50", "51"/' ~/.local/share/gnome-shell/extensions/threefingerdrag@local/metadata.json
+gsettings get org.gnome.shell disable-user-extensions   # false 여야 합니다
+gnome-extensions enable threefingerdrag@local
+```
+
+#### 5) gnome-shell에 연결 (systemd drop-in)
+
+**유닛 이름을 먼저 확인하세요.** 레포의 예시는 Ubuntu용 `@ubuntu`이고, 이 저장소의 스크립트는 `@wayland`를 가정하지만, Debian에서는 `@user`였습니다.
+
+```bash
+systemctl --user list-units 'org.gnome.Shell*'
+# 예) org.gnome.Shell@user.service
+```
+
+```bash
+UNIT=org.gnome.Shell@user.service      # 위에서 확인한 이름으로 바꾸세요
+mkdir -p ~/.config/systemd/user/$UNIT.d
+cat > ~/.config/systemd/user/$UNIT.d/zz-3fgdrag.conf <<'EOF'
+[Service]
+Environment="LD_PRELOAD=%h/.local/lib/3fgdrag.so"
+Environment="LD_LIBRARY_PATH=%h/.local/lib/libinput-3fg/lib/x86_64-linux-gnu"
+EOF
+systemctl --user daemon-reload
+```
+
+그 다음 **로그아웃 후 다시 로그인**합니다.
+
+##### 이미 다른 `LD_PRELOAD` drop-in이 있을 때 (예: `macos_touchpad_gnome.py`)
+
+`LD_PRELOAD`는 한 값만 남습니다. 같은 유닛의 drop-in은 파일 이름 순으로 적용되고 **나중 것이 앞 것을 덮어씁니다**. 두 drop-in이 모두 `LD_PRELOAD`를 설정하면 한쪽 라이브러리가 로드되지 않습니다.
+해결: 내 파일 이름이 나중에 오도록 `zz-`로 시작하게 하고, `LD_PRELOAD`에 **공백으로 구분해 모두** 적습니다.
+
+```ini
+[Service]
+Environment="LD_PRELOAD=%h/.local/lib/3fgdrag.so %h/.local/lib/macos-touchpad-gnome/libmacos-touchpad-gestures.so"
+Environment="LD_LIBRARY_PATH=%h/.local/lib/libinput-3fg/lib/x86_64-linux-gnu"
+```
+
+`systemctl --user show org.gnome.Shell@user.service -p Environment`로 최종 값을 확인할 수 있습니다.
+
+#### 확인
+
+```bash
+journalctl --user -b | grep 3fgdrag
+# [3fgdrag] set 3fg=1 ...            (shim)
+# capture-phase filter installed     (확장)
+```
+
+세 손가락을 올려놓고 움직여서 창, 텍스트, 파일을 드래그해 봅니다. 네 손가락 쓸기는 작업 공간을 전환합니다.
+
+#### 주의
+
+- **변경할 때마다 로그아웃이 필요합니다.** 라이브러리는 gnome-shell이 시작될 때 로드되고, GNOME 50 이후에는 확장을 다시 불러올 수 없습니다.
+- **`disable-user-extensions=true`면 조용히 실패합니다.** `gnome-extensions enable`은 성공으로 보이지만 확장이 `INITIALIZED`에 머뭅니다.
+- **libinput 메이저 업데이트 뒤에는 3)을 다시 빌드하세요.** gnome-shell은 이전에 빌드한 복사본을 계속 쓰므로 업데이트 때문에 망가지지는 않습니다.
+- **로그인 후 화면이 안 뜨면** TTY(Ctrl+Alt+F3)에서 drop-in 파일을 지우세요.
+
+#### 되돌리기
+
+```bash
+rm ~/.config/systemd/user/org.gnome.Shell@user.service.d/zz-3fgdrag.conf
+systemctl --user daemon-reload
+gnome-extensions disable threefingerdrag@local
+# 로그아웃 후 다시 로그인
+```
+
+#### 검증 환경
+
+Debian sid, GNOME Shell 51.0, libinput 1.32.0, Wayland.
+
 ## 추가 도구: 최대 절전과 suspend-then-hibernate (btrfs)
 
 `setup-hibernate.sh`는 btrfs를 쓰는 Debian(sid)에서 최대 절전(hibernation)을 켜고, 절전 후 일정 시간이 지나면 최대 절전으로 넘어가게 합니다.
