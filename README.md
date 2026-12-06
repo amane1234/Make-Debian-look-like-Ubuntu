@@ -258,7 +258,7 @@ Enter를 누르면 지금 값을 그대로 둡니다. 다시 실행하면 지난
   사용자 계정의 gnome-shell에만 `LD_PRELOAD`로 로드하고, mutter가 libinput에서 읽는 값에 배율을 곱합니다.
   - 라이브러리: `~/.local/lib/macos-touchpad-gnome/libmacos-touchpad-gestures.so`
   - 배율 파일: `~/.config/macos-touchpad-gnome/gestures.conf` (바꾸면 1초 안에 반영)
-  - gnome-shell 드롭인: `~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome.conf`
+  - gnome-shell 드롭인: `~/.config/systemd/user/org.gnome.Shell@*.service.d/macos-touchpad-gnome.conf`
   - gnome-shell이 아닌 프로그램에서는 아무것도 하지 않고, gnome-shell이 실행하는 앱에는 물려주지 않습니다.
   - 마우스 휠, 트랙포인트 스크롤, 포인터 이동은 건드리지 않습니다.
 
@@ -402,7 +402,8 @@ GNOME의 세 손가락 쓸기(작업 공간 전환·개요)는 오지 않습니�
 - 요구 사항: libinput 1.28 이상, 손가락 3개(`--mode 4`는 4개) 이상을 추적하는 터치패드, Wayland, C 컴파일러.
   지원하지 않는 터치패드는 건드리지 않습니다.
 - `macos_touchpad_gnome.py`와 함께 써도 됩니다. 두 도구는 같은 드롭인 파일에 라이브러리를 함께 적습니다.
-- 로그인이 안 되면 TTY(Ctrl+Alt+F3)에서 `~/.config/systemd/user/org.gnome.Shell@wayland.service.d/macos-touchpad-gnome.conf`를 지우세요.
+- 로그인이 안 되면 TTY(Ctrl+Alt+F3)에서 `~/.config/systemd/user/org.gnome.Shell@*.service.d/macos-touchpad-gnome.conf`를 지우세요.
+  (유닛 이름은 실행 중인 gnome-shell에서 자동으로 찾습니다. Debian은 `@user`, Ubuntu는 `@ubuntu` 등 배포판마다 다릅니다.)
 - 나중에 GNOME이 이 설정을 직접 지원하면 `--reset`으로 끄고 GNOME 설정을 쓰세요.
 - 주의: 리눅스 실기에서 아직 테스트하지 않았습니다.
 

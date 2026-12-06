@@ -36,7 +36,32 @@ LIB_NAME = "libthree-finger-drag.so"
 LIB_PATH = os.path.join(LIB_DIR, LIB_NAME)
 CONF_DIR = os.path.join(CONFIG_HOME, "three-finger-drag-gnome")
 CONF_PATH = os.path.join(CONF_DIR, "drag.conf")
-SHELL_UNIT = "org.gnome.Shell@wayland.service"
+
+
+def detect_shell_unit():
+    """실행 중인 gnome-shell 이 속한 systemd 사용자 유닛 이름을 찾습니다.
+    (org.gnome.Shell@wayland.service 또는 org.gnome.Shell@user.service 등 배포판마다 다릅니다)
+    macos_touchpad_gnome.py 와 같은 유닛을 가리켜야 같은 드롭인 파일을 공유합니다."""
+    uid = os.getuid()
+    try:
+        pids = [p for p in os.listdir("/proc") if p.isdigit()]
+    except OSError:
+        pids = []
+    for pid in pids:
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            if open(f"/proc/{pid}/comm").read().strip() != "gnome-shell":
+                continue
+            unit = open(f"/proc/{pid}/cgroup").read().strip().rsplit("/", 1)[-1]
+        except OSError:
+            continue
+        if unit.startswith("org.gnome.Shell@") and unit.endswith(".service"):
+            return unit
+    return "org.gnome.Shell@wayland.service"
+
+
+SHELL_UNIT = detect_shell_unit()
 DROPIN_DIR = os.path.join(CONFIG_HOME, "systemd", "user", SHELL_UNIT + ".d")
 # macos_touchpad_gnome.py 와 같은 파일을 씁니다. LD_PRELOAD 는 한 줄만 유효해서, 둘 다 있으면 한 파일에 같이 적어야 합니다.
 DROPIN_PATH = os.path.join(DROPIN_DIR, "macos-touchpad-gnome.conf")
